@@ -31,30 +31,21 @@ async function wfetch(path: string, init?: RequestInit): Promise<Response> {
 }
 
 describe("worker auth gating", () => {
-  test("GET /api/me returns 401 when signed out", async () => {
-    const res = await wfetch("/api/me");
-    expect(res.status).toBe(401);
-  });
+  test.each([["/api/me"], ["/api/households/x/tasks"]])(
+    "GET %s returns 401 when signed out",
+    async (path) => {
+      expect((await wfetch(path)).status).toBe(401);
+    },
+  );
 
-  test("GET tasks returns 401 when signed out", async () => {
-    const res = await wfetch("/api/households/x/tasks");
-    expect(res.status).toBe(401);
-  });
-
-  test("foreign-origin POST returns 403", async () => {
-    const res = await wfetch("/api/households/x/tasks", {
-      method: "POST",
+  test.each([
+    ["POST", "/api/households/x/tasks", { title: "x" }],
+    ["PATCH", "/api/households/x/tasks/1", { completed: true }],
+  ])("foreign-origin %s returns 403", async (method, path, body) => {
+    const res = await wfetch(path, {
+      method,
       headers: { "Content-Type": "application/json", Origin: "http://evil.example" },
-      body: JSON.stringify({ title: "x" }),
-    });
-    expect(res.status).toBe(403);
-  });
-
-  test("foreign-origin PATCH returns 403", async () => {
-    const res = await wfetch("/api/households/x/tasks/1", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", Origin: "http://evil.example" },
-      body: JSON.stringify({ completed: true }),
+      body: JSON.stringify(body),
     });
     expect(res.status).toBe(403);
   });
@@ -68,7 +59,7 @@ describe("worker D1 schema", () => {
   });
 });
 
-describe("worker per-user data isolation (D1 level)", () => {
+describe("worker per-user data isolation", () => {
   test("two users get separate default households and cannot see each other's tasks", async () => {
     const h1 = await ensureDefaultHousehold(env.DB, "user-a");
     const h2 = await ensureDefaultHousehold(env.DB, "user-b");
