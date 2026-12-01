@@ -1,0 +1,65 @@
+export const TASK_COLUMNS =
+  "id, household_id, title, description, assignee_id, due_at, priority, status, completed_by, completed_at, created_at";
+
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS households (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  timezone TEXT NOT NULL DEFAULT 'UTC',
+  week_start TEXT NOT NULL DEFAULT 'monday',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS memberships (
+  household_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'member',
+  joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+  active INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (household_id, user_id),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  assignee_id TEXT,
+  due_at TEXT,
+  priority TEXT NOT NULL DEFAULT 'medium',
+  status TEXT NOT NULL DEFAULT 'open',
+  completed_by TEXT,
+  completed_at TEXT,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+`;
+
+export async function ensureSchema(db: any): Promise<void> {
+  const statements = SCHEMA_SQL.split(";")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  for (const stmt of statements) {
+    await db.prepare(stmt).run();
+  }
+}
+
+export async function ensureDefaultHousehold(db: any, userId: string): Promise<string> {
+  const existing = await db
+    .prepare("SELECT household_id FROM memberships WHERE user_id = ? AND active = 1 LIMIT 1")
+    .bind(userId)
+    .first();
+  if (existing) return existing.household_id as string;
+  const id = `personal-${userId}`;
+  await db
+    .prepare("INSERT INTO households (id, name, created_by) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING")
+    .bind(id, "My Household", userId)
+    .run();
+  await db
+    .prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(household_id, user_id) DO NOTHING")
+    .bind(id, userId, "owner")
+    .run();
+  return id;
+}

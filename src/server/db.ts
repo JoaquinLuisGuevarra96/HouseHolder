@@ -52,15 +52,26 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 `);
 
-// Dev seed (idempotent)
-db.run(
-  "INSERT INTO households (id, name, currency, timezone, created_by) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-  ["dev-household", "Dev Household", "USD", "UTC", "dev-user"],
-);
-db.run(
-  "INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(household_id, user_id) DO NOTHING",
-  ["dev-household", "dev-user", "owner"],
-);
+/**
+ * Ensure a signed-in user has at least one household (personal default).
+ * Returns the household id. Idempotent.
+ */
+export function ensureDefaultHousehold(userId: string): string {
+  const existing = db
+    .query("SELECT household_id FROM memberships WHERE user_id = ? AND active = 1 LIMIT 1")
+    .get(userId) as { household_id: string } | null;
+  if (existing) return existing.household_id;
+  const id = `personal-${userId}`;
+  db.run(
+    "INSERT INTO households (id, name, created_by) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING",
+    [id, "My Household", userId],
+  );
+  db.run(
+    "INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(household_id, user_id) DO NOTHING",
+    [id, userId, "owner"],
+  );
+  return id;
+}
 
-export const DEV_USER = { id: "dev-user", email: "dev@example.com", name: "Dev User" };
-export const DEV_HOUSEHOLD_ID = "dev-household";
+export const TASK_COLUMNS =
+  "id, household_id, title, description, assignee_id, due_at, priority, status, completed_by, completed_at, created_at";

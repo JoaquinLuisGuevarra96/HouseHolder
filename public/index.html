@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HouseHolder — Walking Skeleton</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color-scheme: light dark; }
+    body { margin: 0; padding: 2rem; max-width: 720px; margin-inline: auto; }
+    h1 { font-size: 1.5rem; }
+    .muted { color: #666; font-size: 0.9rem; }
+    form { display: flex; gap: 0.5rem; margin: 1rem 0; flex-wrap: wrap; }
+    input, button { padding: 0.5rem 0.75rem; font-size: 1rem; }
+    input { flex: 1; min-width: 200px; }
+    ul { list-style: none; padding: 0; }
+    li { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid #ddd; }
+    li.done span { text-decoration: line-through; color: #888; }
+    .error { color: #c00; }
+  </style>
+</head>
+<body>
+  <h1>HouseHolder — Tasks</h1>
+  <p class="muted" id="authStatus">Checking session…</p>
+  <p><a id="signin" href="/auth/freebuff/signin?returnTo=%2F" hidden>Sign in with Freebuff</a></p>
+  <form id="signoutForm" method="post" action="/auth/freebuff/signout" hidden><button type="submit">Sign out</button></form>
+
+  <form id="addForm" hidden>
+    <input id="title" type="text" placeholder="New task title" required />
+    <button type="submit">Add</button>
+  </form>
+  <p id="status" class="muted"></p>
+  <ul id="tasks"></ul>
+
+  <script>
+    const list = document.getElementById("tasks");
+    const status = document.getElementById("status");
+    const authStatus = document.getElementById("authStatus");
+    const signin = document.getElementById("signin");
+    const signoutForm = document.getElementById("signoutForm");
+    let HID = null;
+
+    async function initAuth() {
+      const res = await fetch("/auth/freebuff/session");
+      const data = await res.json().catch(() => ({}));
+      if (data && data.user) {
+        authStatus.textContent = `Signed in as ${data.user.name || data.user.email || data.user.sub}`;
+        signoutForm.hidden = false;
+        signin.hidden = true;
+        const me = await fetch("/api/me").then((r) => r.json());
+        HID = me.memberships[0].household_id;
+        document.getElementById("addForm").hidden = false;
+        load();
+      } else {
+        authStatus.textContent = "Signed out.";
+        signin.hidden = false;
+        signoutForm.hidden = true;
+        document.getElementById("addForm").hidden = true;
+        list.innerHTML = "<li class='muted'>Sign in to view tasks.</li>";
+      }
+    }
+
+    async function load() {
+      status.textContent = "Loading…";
+      try {
+        const res = await fetch(`/api/households/${HID}/tasks`);
+        const data = await res.json();
+        render(data.tasks || []);
+        status.textContent = "";
+      } catch (e) {
+        status.textContent = "Failed to load tasks.";
+        status.className = "error";
+      }
+    }
+
+    function render(tasks) {
+      list.innerHTML = "";
+      if (!tasks.length) {
+        list.innerHTML = "<li class='muted'>No tasks yet.</li>";
+        return;
+      }
+      for (const t of tasks) {
+        const li = document.createElement("li");
+        li.className = t.status === "done" ? "done" : "";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = t.status === "done";
+        cb.addEventListener("change", () => toggle(t.id, cb.checked));
+        const span = document.createElement("span");
+        span.textContent = t.title;
+        li.append(cb, span);
+        list.append(li);
+      }
+    }
+
+    async function toggle(id, completed) {
+      await fetch(`/api/households/${HID}/tasks/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ completed }),
+      });
+      load();
+    }
+
+    document.getElementById("addForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("title");
+      const title = input.value.trim();
+      if (!title) return;
+      await fetch(`/api/households/${HID}/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      input.value = "";
+      load();
+    });
+
+    initAuth();
+  </script>
+</body>
+</html>

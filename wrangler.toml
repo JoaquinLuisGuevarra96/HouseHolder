@@ -1,0 +1,17 @@
+name = "householder"
+main = "src/worker/index.ts"
+compatibility_date = "2024-11-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "householder"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[vars]
+FREEBUFF_CLIENT_ID = ""
+APP_ORIGIN = "http://127.0.0.1:8787"
+FREEBUFF_ISSUER = "https://freebuff.com/oidc"

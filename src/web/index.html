@@ -19,10 +19,12 @@
   </style>
 </head>
 <body>
-  <h1>HouseHolder — Tasks (walking skeleton)</h1>
-  <p class="muted">Dev user: dev@example.com · Household: Dev Household · No auth (dev stub).</p>
+  <h1>HouseHolder — Tasks</h1>
+  <p class="muted" id="authStatus">Checking session…</p>
+  <p><a id="signin" href="/auth/freebuff/signin?returnTo=%2F" hidden>Sign in with Freebuff</a></p>
+  <form id="signoutForm" method="post" action="/auth/freebuff/signout" hidden><button type="submit">Sign out</button></form>
 
-  <form id="addForm">
+  <form id="addForm" hidden>
     <input id="title" type="text" placeholder="New task title" required />
     <button type="submit">Add</button>
   </form>
@@ -30,9 +32,32 @@
   <ul id="tasks"></ul>
 
   <script>
-    const HID = "dev-household";
     const list = document.getElementById("tasks");
     const status = document.getElementById("status");
+    const authStatus = document.getElementById("authStatus");
+    const signin = document.getElementById("signin");
+    const signoutForm = document.getElementById("signoutForm");
+    let HID = null;
+
+    async function initAuth() {
+      const res = await fetch("/auth/freebuff/session");
+      const data = await res.json().catch(() => ({}));
+      if (data && data.user) {
+        authStatus.textContent = `Signed in as ${data.user.name || data.user.email || data.user.sub}`;
+        signoutForm.hidden = false;
+        signin.hidden = true;
+        const me = await fetch("/api/me").then((r) => r.json());
+        HID = me.memberships[0].household_id;
+        document.getElementById("addForm").hidden = false;
+        load();
+      } else {
+        authStatus.textContent = "Signed out.";
+        signin.hidden = false;
+        signoutForm.hidden = true;
+        document.getElementById("addForm").hidden = true;
+        list.innerHTML = "<li class='muted'>Sign in to view tasks.</li>";
+      }
+    }
 
     async function load() {
       status.textContent = "Loading…";
@@ -90,7 +115,7 @@
       load();
     });
 
-    load();
+    initAuth();
   </script>
 </body>
 </html>
