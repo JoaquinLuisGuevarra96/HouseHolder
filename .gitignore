@@ -1,0 +1,8 @@
+.temp
+
+data/
+*.db
+
+AGENTS.md
+
+TODO.md
