@@ -1,0 +1,74 @@
+import { describe, test, expect, beforeEach } from "bun:test";
+import { db, ensureDefaultHousehold } from "./db";
+import { handle } from "./index";
+
+const ORIGIN = "http://127.0.0.1:3000";
+const base = "http://localhost";
+
+beforeEach(() => {
+  db.run("DELETE FROM tasks");
+  db.run("DELETE FROM memberships");
+  db.run("DELETE FROM households");
+});
+
+describe("auth gating", () => {
+  test("GET /api/me returns 401 when signed out", async () => {
+    const res = await handle(new Request(`${base}/api/me`));
+    expect(res.status).toBe(401);
+  });
+
+  test("GET tasks returns 401 when signed out", async () => {
+    const res = await handle(new Request(`${base}/api/households/x/tasks`));
+    expect(res.status).toBe(401);
+  });
+
+  test("foreign-origin POST returns 403", async () => {
+    const res = await handle(
+      new Request(`${base}/api/households/x/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "http://evil.example" },
+        body: JSON.stringify({ title: "x" }),
+      }),
+    );
+    expect(res.status).toBe(403);
+  });
+
+  test("foreign-origin PATCH returns 403", async () => {
+    const res = await handle(
+      new Request(`${base}/api/households/x/tasks/1`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Origin: "http://evil.example" },
+        body: JSON.stringify({ completed: true }),
+      }),
+    );
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("per-user data isolation (DB level)", () => {
+  test("two users get separate default households and cannot see each other's tasks", () => {
+    const h1 = ensureDefaultHousehold("user-a");
+    const h2 = ensureDefaultHousehold("user-b");
+    expect(h1).not.toBe(h2);
+
+    db.run("INSERT INTO tasks (household_id, title, created_by) VALUES (?, ?, ?)", [h1, "A's task", "user-a"]);
+    db.run("INSERT INTO tasks (household_id, title, created_by) VALUES (?, ?, ?)", [h2, "B's task", "user-b"]);
+
+    const aTasks = db.query("SELECT title FROM tasks WHERE household_id = ?").all(h1) as { title: string }[];
+    const bTasks = db.query("SELECT title FROM tasks WHERE household_id = ?").all(h2) as { title: string }[];
+    expect(aTasks.map((t) => t.title)).toEqual(["A's task"]);
+    expect(bTasks.map((t) => t.title)).toEqual(["B's task"]);
+
+    // Membership scoping: user-a is not a member of user-b's household.
+    const mem = db
+      .query("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1")
+      .get(h2, "user-a");
+    expect(mem).toBeNull();
+  });
+
+  test("ensureDefaultHousehold is idempotent", () => {
+    const first = ensureDefaultHousehold("user-c");
+    const second = ensureDefaultHousehold("user-c");
+    expect(first).toBe(second);
+  });
+});

@@ -5,6 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "bun run src/server/index.ts",
-    "start": "bun run src/server/index.ts"
+    "start": "bun run src/server/index.ts",
+    "test": "DB_PATH=:memory: bun test",
+    "dev:worker": "wrangler dev",
+    "deploy:worker": "wrangler deploy"
+  },
+  "dependencies": {
+    "@freebuff/auth": "^0.1.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
   }
 }
