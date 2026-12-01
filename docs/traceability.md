@@ -1,0 +1,98 @@
+<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.1)" (rev 2). -->
+<!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
+<!-- Artifact link: /#artifact=01a231b1-8746-78b6-8498-b9683cd679a8 -->
+
+# HouseHolder — Requirements Traceability Matrix (v0.1)
+
+**Source:** `docs/requirements.md` (artifact rev 3). **Status:** Planned — test cases are sketches to be refined during Design/Development.
+
+Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e tags in brackets).
+
+---
+
+## Household & members
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-001 | household.create | [unit] validates name/timezone/currency; [e2e] create in <3 steps |
+| FR-002 | household.invite | [int] invite token expiry; [e2e] accept + role enforced |
+| FR-003 | auth.permissions | [unit] role matrix; [int] server-side enforcement; [e2e] guest blocked |
+| FR-004 | household.member | [int] deactivate revokes access; data retained |
+| FR-005 | household.switch | [e2e] context switch <1s; no data leakage |
+| FR-006 | household.settings | [unit] defaults; [e2e] update persists |
+
+## Tasks & chores
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-010 | tasks.crud | [unit] validation; [e2e] create/assign/due |
+| FR-011 | tasks.recur | [unit] recurrence calc; [int] instance generation |
+| FR-012 | tasks.complete | [int] audit who/when; [e2e] mark complete |
+| FR-013 | tasks.filter | [e2e] filter by assignee/status/due |
+| FR-014 | tasks.gamify | [unit] points calc (if kept) |
+| FR-015 | tasks.comments | [int] attach/comment CRUD |
+
+## Budget & expenses
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-020 | expenses.crud | [unit] split calc; [e2e] record expense |
+| FR-021 | categories | [unit] default+custom; [int] uniqueness |
+| FR-022 | expenses.split | [unit] equal/%/amount/shares; rounding |
+| FR-023 | bills.recur | [int] reminder scheduling |
+| FR-024 | reports.monthly | [int] aggregation; [e2e] chart renders |
+| FR-025 | balances.settle | [unit] net balance; [e2e] settle flow |
+| FR-026 | budgets.limit | [int] threshold alerts |
+
+## Inventory & shopping
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-030 | inventory.item | [unit] validation; [e2e] add item |
+| FR-031 | inventory.alerts | [int] low-stock/expiry triggers |
+| FR-032 | shopping.list | [e2e] add/check-off/from-low-stock |
+| FR-033 | inventory.scan | [e2e] barcode lookup (if kept) |
+| FR-034 | inventory.history | [int] price history (deferred) |
+
+## Calendar & reminders
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-040 | calendar.events | [e2e] create/view shared event |
+| FR-041 | reminders | [int] in-app delivery; [e2e] opt-in email |
+| FR-042 | calendar.recur | [unit] recurrence |
+| FR-043 | calendar.export | [int] ICS validity (if kept) |
+
+## Maintenance (deferred)
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-050 | maintenance.log | [int] CRUD + attachments |
+| FR-051 | maintenance.remind | [int] schedule triggers |
+| FR-052 | maintenance.contacts | [int] contact CRUD |
+
+## Documents & receipts
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-060 | docs.receipts | [int] upload + link to expense |
+| FR-061 | docs.search | [e2e] tag & search |
+| FR-062 | docs.link | [int] link to expense/maintenance |
+
+## Notifications
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-070 | notif.center | [e2e] in-app center |
+| FR-071 | notif.email | [int] opt-in delivery |
+| FR-072 | notif.push | [int] push delivery (if kept) |
+
+## Non-functional
+| Req | Module | Planned tests |
+|---|---|---|
+| NFR-001 | auth | [int] unauth → 401; [e2e] login flow |
+| NFR-002 | auth/isolation | [int] cross-household 403; [e2e] two accounts |
+| NFR-003 | perf | [perf] p95 <500ms; LCP <2s |
+| NFR-004 | infra | [ops] uptime monitoring |
+| NFR-005 | a11y | [a11y] axe/WCAG 2.1 AA |
+| NFR-006 | ui/responsive | [e2e] mobile viewport smoke |
+| NFR-007 | data.export | [e2e] export JSON/CSV |
+| NFR-008 | backup | [ops] restore drill |
+| NFR-009 | audit | [int] membership/role change logged |
+| NFR-010 | i18n | [unit] no hardcoded strings (if kept) |
+
+---
+
+**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). Deferred items (FR-014, FR-033, FR-034, FR-043, FR-050–052, FR-072, NFR-010) marked "if kept" and excluded from v1 test plan unless promoted.
