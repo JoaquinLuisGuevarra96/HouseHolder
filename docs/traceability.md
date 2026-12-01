@@ -1,4 +1,4 @@
-<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.1)" (rev 2). -->
+<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.1)" (rev 3). -->
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231b1-8746-78b6-8498-b9683cd679a8 -->
 
@@ -40,6 +40,7 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | FR-024 | reports.monthly | [int] aggregation; [e2e] chart renders |
 | FR-025 | balances.settle | [unit] net balance; [e2e] settle flow |
 | FR-026 | budgets.limit | [int] threshold alerts |
+| FR-060 | expenses.crud | [int] receipt upload (proxied) + link to expense |
 
 ## Inventory & shopping
 | Req | Module | Planned tests |
@@ -58,26 +59,22 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | FR-042 | calendar.recur | [unit] recurrence |
 | FR-043 | calendar.export | [int] ICS validity (if kept) |
 
-## Maintenance (deferred)
+## Deferred to v2 (not in v1 test plan)
 | Req | Module | Planned tests |
 |---|---|---|
-| FR-050 | maintenance.log | [int] CRUD + attachments |
-| FR-051 | maintenance.remind | [int] schedule triggers |
-| FR-052 | maintenance.contacts | [int] contact CRUD |
-
-## Documents & receipts
-| Req | Module | Planned tests |
-|---|---|---|
-| FR-060 | docs.receipts | [int] upload + link to expense |
-| FR-061 | docs.search | [e2e] tag & search |
-| FR-062 | docs.link | [int] link to expense/maintenance |
-
-## Notifications
-| Req | Module | Planned tests |
-|---|---|---|
-| FR-070 | notif.center | [e2e] in-app center |
-| FR-071 | notif.email | [int] opt-in delivery |
-| FR-072 | notif.push | [int] push delivery (if kept) |
+| FR-014 | tasks.gamify | deferred (gamification) |
+| FR-015 | tasks.comments | deferred (comments) |
+| FR-033 | inventory.scan | deferred (barcode) |
+| FR-034 | inventory.history | deferred (price history) |
+| FR-043 | calendar.export | deferred (ICS export) |
+| FR-050 | maintenance.log | deferred (maintenance) |
+| FR-051 | maintenance.remind | deferred |
+| FR-052 | maintenance.contacts | deferred |
+| FR-061 | docs.search | deferred (tag & search) |
+| FR-062 | docs.link | deferred (linking) |
+| FR-070 | notif.center | deferred (notifications) |
+| FR-071 | notif.email | deferred |
+| FR-072 | notif.push | deferred |
 
 ## Non-functional
 | Req | Module | Planned tests |
@@ -95,4 +92,4 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 
 ---
 
-**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). Deferred items (FR-014, FR-033, FR-034, FR-043, FR-050–052, FR-072, NFR-010) marked "if kept" and excluded from v1 test plan unless promoted.
+**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). Deferred items (FR-014, FR-033, FR-034, FR-043, FR-050–052, FR-070–072, NFR-010) marked "if kept" and excluded from v1 test plan unless promoted.

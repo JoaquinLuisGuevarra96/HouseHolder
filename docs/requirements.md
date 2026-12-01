@@ -21,14 +21,14 @@ HouseHolder is a general household management application: a shared, multi-user 
 - Budget & expenses: categories, splitting, recurring bills, basic reports. (M)
 - Inventory & shopping: pantry items, expiry, shopping list, low-stock alerts. (M)
 - Shared calendar & reminders. (M)
-- In-app notifications. (M)
-- Receipt/document storage linked to expenses (Should).
+- Receipt/document storage linked to expenses (Should, receipt field on Expense).
 
 ### 1.2.1 Deferred to later phases
 - Home maintenance log & reminders (Could).
 - Email/push notifications (Should/Could).
 - Points/rewards gamification (Could, may be cut).
 - Barcode scan, ICS export, push (Could).
+- In-app notifications (FR-070–072) — deferred to v2.
 
 ### 1.3 Out of scope (v1)
 - Native mobile apps (responsive web only).
@@ -112,9 +112,9 @@ Priority uses MoSCoW: **M** Must, **S** Should, **C** Could, **W** Won't (this r
 
 ### 3.8 Notifications
 
-- **FR-070** In-app notification center. (M)
-- **FR-071** Email notifications (opt-in). (S)
-- **FR-072** Push notifications. (C) — *(assumed — confirm; needs PWA/push infra)*
+- **FR-070** In-app notification center. (C) — deferred to v2 (no notification entity in v1).
+- **FR-071** Email notifications (opt-in). (C) — deferred to v2.
+- **FR-072** Push notifications. (C) — deferred to v2; *(assumed — confirm; needs PWA/push infra)*
 
 ---
 
@@ -155,6 +155,7 @@ Priority uses MoSCoW: **M** Must, **S** Should, **C** Could, **W** Won't (this r
 | 4 | Offline support | No |
 | 5 | Languages | English only |
 | 6 | Compliance | None |
+| 7 | In-app notifications (FR-070) | Deferred to v2 |
 
 ---
 
@@ -169,7 +170,7 @@ Priority uses MoSCoW: **M** Must, **S** Should, **C** Could, **W** Won't (this r
 | Calendar & reminders | FR-040 | FR-041,042 | FR-043 | — |
 | Maintenance | — | — | FR-050,051,052 | — (deferred) |
 | Documents | FR-060 | FR-061,062 | — | — |
-| Notifications | FR-070 | FR-071 | FR-072 | — |
+| Notifications | — | — | — | FR-070–072 (deferred to v2) |
 
 ---
 
