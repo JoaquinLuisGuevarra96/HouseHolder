@@ -48,7 +48,7 @@ Net effect: one handler, one schema, one auth factory. DB-access differences are
 ## 5. Residual duplication / known gaps
 
 - `ensureDefaultHousehold` exists twice: async in core (used by handler) and sync in `src/server/db.ts` (used by tests). The sync copy re-implements the same INSERTs against the raw bun db. Minor; could be eliminated by making tests async-aware, but left to keep tests untouched this pass.
-- Tests still only cover the Bun path. The Worker path is exercised by manual smoke only. A Miniflare/D1 test harness would close this gap.
+- Tests now cover both paths: Bun/SQLite (`src/server/tasks.test.ts`, 6 tests) and Worker/D1 (`src/worker/worker.test.ts`, 7 tests via `getPlatformProxy`). Real-authenticated end-to-end + two-account isolation still pending (dev client ID provisioned; manual sign-in verification outstanding).
 - The Bun server's UI is served from `src/web/index.html` via `new URL(...)`; the Worker serves `public/index.html` via ASSETS. Two UI copies (`src/web` vs `public`) still exist — a separate, pre-existing duplication not addressed here.
 - `src/server/db.ts` top-level `await coreEnsureSchema(wrappedDb)` runs on import in tests; harmless but couples import to schema init.
 
