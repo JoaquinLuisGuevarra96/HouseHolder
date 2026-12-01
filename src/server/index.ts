@@ -13,12 +13,15 @@ function notFound(): Response {
   return json({ error: { code: "not_found", message: "Not found" } }, 404);
 }
 
-function parseBody(req: Request): Promise<any> {
+const TASK_COLUMNS =
+  "id, household_id, title, description, assignee_id, due_at, priority, status, completed_by, completed_at, created_at";
+
+function parseBody(req: Request): Promise<Record<string, unknown>> {
   return req.json().catch(() => ({}));
 }
 
 // --- routes ---
-async function handle(req: Request): Promise<Response> {
+export async function handle(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method;
@@ -50,23 +53,24 @@ async function handle(req: Request): Promise<Response> {
 
     if (method === "GET" && !taskId) {
       const rows = db
-        .query(
-          "SELECT id, household_id, title, description, assignee_id, due_at, priority, status, completed_by, completed_at, created_at FROM tasks WHERE household_id = ? ORDER BY id DESC",
-        )
+        .query(`SELECT ${TASK_COLUMNS} FROM tasks WHERE household_id = ? ORDER BY id DESC`)
         .all(hid);
       return json({ tasks: rows });
     }
 
     if (method === "POST" && !taskId) {
       const body = await parseBody(req);
-      const title = String(body?.title ?? "").trim();
+      if (typeof body?.title !== "string") {
+        return json({ error: { code: "validation", message: "title required" } }, 400);
+      }
+      const title = body.title.trim();
       if (!title) return json({ error: { code: "validation", message: "title required" } }, 400);
       const info = db.run(
         "INSERT INTO tasks (household_id, title, description, assignee_id, due_at, priority, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
         [hid, title, body?.description ?? null, body?.assignee_id ?? null, body?.due_at ?? null, body?.priority ?? "medium", DEV_USER.id],
       );
       const row = db
-        .query("SELECT id, household_id, title, description, assignee_id, due_at, priority, status, completed_by, completed_at, created_at FROM tasks WHERE id = ?")
+        .query(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`)
         .get(info.lastInsertRowid);
       return json({ task: row }, 201);
     }
@@ -85,7 +89,7 @@ async function handle(req: Request): Promise<Response> {
         );
       }
       const row = db
-        .query("SELECT id, household_id, title, description, assignee_id, due_at, priority, status, completed_by, completed_at, created_at FROM tasks WHERE id = ? AND household_id = ?")
+        .query(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ? AND household_id = ?`)
         .get(taskId, hid);
       if (!row) return notFound();
       return json({ task: row });
@@ -108,13 +112,15 @@ async function handle(req: Request): Promise<Response> {
   return notFound();
 }
 
-const server = Bun.serve({
-  port,
-  fetch: (req) => handle(req).catch((err) => {
-    console.error(err);
-    return json({ error: { code: "internal", message: "Internal error" } }, 500);
-  }),
-});
+if (import.meta.main) {
+  const server = Bun.serve({
+    port,
+    fetch: (req) => handle(req).catch((err) => {
+      console.error(err);
+      return json({ error: { code: "internal", message: "Internal error" } }, 500);
+    }),
+  });
 
-console.log(`HouseHolder dev server running at http://localhost:${server.port}`);
-console.log(`Dev user: ${DEV_USER.email} | household: ${DEV_HOUSEHOLD_ID}`);
+  console.log(`HouseHolder dev server running at http://localhost:${server.port}`);
+  console.log(`Dev user: ${DEV_USER.email} | household: ${DEV_HOUSEHOLD_ID}`);
+}

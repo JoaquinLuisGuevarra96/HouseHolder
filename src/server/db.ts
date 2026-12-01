@@ -53,19 +53,14 @@ CREATE TABLE IF NOT EXISTS tasks (
 `);
 
 // Dev seed (idempotent)
-const seedHousehold = db
-  .query("SELECT id FROM households WHERE id = ?")
-  .get("dev-household") as { id: string } | null;
-if (!seedHousehold) {
-  db.run(
-    "INSERT INTO households (id, name, currency, timezone, created_by) VALUES (?, ?, ?, ?, ?)",
-    ["dev-household", "Dev Household", "USD", "UTC", "dev-user"],
-  );
-  db.run(
-    "INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?)",
-    ["dev-household", "dev-user", "owner"],
-  );
-}
+db.run(
+  "INSERT INTO households (id, name, currency, timezone, created_by) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+  ["dev-household", "Dev Household", "USD", "UTC", "dev-user"],
+);
+db.run(
+  "INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(household_id, user_id) DO NOTHING",
+  ["dev-household", "dev-user", "owner"],
+);
 
 export const DEV_USER = { id: "dev-user", email: "dev@example.com", name: "Dev User" };
 export const DEV_HOUSEHOLD_ID = "dev-household";
