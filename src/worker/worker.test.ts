@@ -10,7 +10,9 @@ let proxy: any;
 let env: any;
 
 beforeAll(async () => {
-  proxy = await getPlatformProxy({ configPath: "./wrangler.toml", persist: false });
+  // envFiles: [] keeps the suite hermetic: bindings come from wrangler.toml only,
+  // never from a developer's local .env.
+  proxy = await getPlatformProxy({ configPath: "./wrangler.toml", persist: false, envFiles: [] });
   env = proxy.env;
   await ensureSchema(env.DB);
 }, 60000);
