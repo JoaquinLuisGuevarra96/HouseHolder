@@ -1,0 +1,12 @@
+#!/usr/bin/env sh
+# Blocks: direct commits to main/master, and staging of secret-like files.
+set -eu
+branch=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
+case "$branch" in
+  main|master) echo "pre-commit: do not commit directly to '$branch'. Create a branch." >&2; exit 1 ;;
+esac
+if git diff --cached --name-only | grep -Eq '(^|/)(\.env(\..*)?|.*\.(pem|key|p12)|id_(rsa|ed25519))$'; then
+  echo "pre-commit: secret-like file staged (.env/.pem/.key/id_*). Unstage it." >&2
+  git diff --cached --name-only | grep -E '(^|/)(\.env(\..*)?|.*\.(pem|key|p12)|id_(rsa|ed25519))$' >&2
+  exit 1
+fi
