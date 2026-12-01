@@ -1,5 +1,8 @@
 .temp
 
+.env
+.dev.vars
+
 data/
 *.db
 node_modules/
