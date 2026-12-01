@@ -37,7 +37,18 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 `;
 
-export async function ensureSchema(db: any): Promise<void> {
+export interface DbStatement {
+  bind(...params: any[]): DbStatement;
+  all(): Promise<{ results: any[] }>;
+  first(): Promise<any | null>;
+  run(): Promise<{ meta: { last_row_id: number } }>;
+}
+
+export interface Db {
+  prepare(sql: string): DbStatement;
+}
+
+export async function ensureSchema(db: Db): Promise<void> {
   const statements = SCHEMA_SQL.split(";")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
@@ -46,12 +57,12 @@ export async function ensureSchema(db: any): Promise<void> {
   }
 }
 
-export async function ensureDefaultHousehold(db: any, userId: string): Promise<string> {
+export async function ensureDefaultHousehold(db: Db, userId: string): Promise<string> {
   const existing = await db
     .prepare("SELECT household_id FROM memberships WHERE user_id = ? AND active = 1 LIMIT 1")
     .bind(userId)
     .first();
-  if (existing) return existing.household_id as string;
+  if (existing) return (existing as any).household_id as string;
   const id = `personal-${userId}`;
   await db
     .prepare("INSERT INTO households (id, name, created_by) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING")
