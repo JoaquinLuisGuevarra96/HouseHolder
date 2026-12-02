@@ -116,6 +116,30 @@
   <p id="status" class="muted"></p>
   <ul id="tasks"></ul>
 
+  <details id="budgetSection" hidden>
+    <summary>Budget</summary>
+    <form id="expenseForm">
+      <input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="Amount" required style="width:8rem;" />
+      <select id="expenseCategory" aria-label="Category"></select>
+      <input id="expenseDate" type="date" required aria-label="Date" />
+      <select id="expensePayer" aria-label="Paid by"></select>
+      <button type="submit">Add expense</button>
+    </form>
+    <p class="muted" id="budgetSummary"></p>
+    <p id="budgetAlerts" class="error" hidden></p>
+    <form id="limitForm">
+      <select id="limitCategory" aria-label="Budget category"></select>
+      <input id="limitMonth" type="month" required aria-label="Budget month" />
+      <input id="limitAmount" type="number" min="0.01" step="0.01" placeholder="Limit" required style="width:8rem;" />
+      <button type="submit">Set limit</button>
+    </form>
+    <ul id="limitList"></ul>
+    <ul id="expenseList"></ul>
+    <h2 style="font-size:1.1rem;">Balances</h2>
+    <ul id="balanceList"></ul>
+    <p id="budgetStatus" class="muted"></p>
+  </details>
+
   <script>
     const list = document.getElementById("tasks");
     const status = document.getElementById("status");
@@ -150,11 +174,29 @@
     const inviteEmail = document.getElementById("inviteEmail");
     const inviteRole = document.getElementById("inviteRole");
     const inviteResult = document.getElementById("inviteResult");
+    const budgetSection = document.getElementById("budgetSection");
+    const expenseForm = document.getElementById("expenseForm");
+    const expenseAmount = document.getElementById("expenseAmount");
+    const expenseCategory = document.getElementById("expenseCategory");
+    const expenseDate = document.getElementById("expenseDate");
+    const expensePayer = document.getElementById("expensePayer");
+    const budgetSummary = document.getElementById("budgetSummary");
+    const budgetAlerts = document.getElementById("budgetAlerts");
+    const limitForm = document.getElementById("limitForm");
+    const limitCategory = document.getElementById("limitCategory");
+    const limitMonth = document.getElementById("limitMonth");
+    const limitAmount = document.getElementById("limitAmount");
+    const limitList = document.getElementById("limitList");
+    const expenseList = document.getElementById("expenseList");
+    const balanceList = document.getElementById("balanceList");
+    const budgetStatus = document.getElementById("budgetStatus");
 
     let HID = null;
     let MYSUB = null;
     let MEMBERS = [];
     let HOUSEHOLDS = [];
+    let CATEGORIES = [];
+    let LIMITS = [];
     const HOUSEHOLD_KEY = "hh.household";
 
     function labelFor(userId) {
@@ -203,14 +245,16 @@
     }
 
     function populateMembers() {
-      for (const select of [assigneeSelect, filterAssignee]) {
+      for (const select of [assigneeSelect, filterAssignee, expensePayer]) {
         for (const option of select.querySelectorAll("option[data-member]")) option.remove();
       }
       for (const m of MEMBERS) {
         const label = labelFor(m.user_id);
         addMemberOption(assigneeSelect, label, m.user_id);
         addMemberOption(filterAssignee, label, m.user_id);
+        addMemberOption(expensePayer, label, m.user_id);
       }
+      if (!expensePayer.value) expensePayer.value = MYSUB || "";
     }
 
     function isOwner() {
@@ -358,6 +402,10 @@
         }
         populateHouseholds();
         await loadMembers();
+        expenseDate.value = new Date().toISOString().slice(0, 10);
+        limitMonth.value = new Date().toISOString().slice(0, 7);
+        budgetSection.hidden = false;
+        loadBudget();
         if (new URLSearchParams(location.search).get("invite")) {
           await acceptInviteFromUrl();
         }
@@ -379,6 +427,8 @@
         householdSelect.innerHTML = "";
         HOUSEHOLDS = [];
         MEMBERS = [];
+        CATEGORIES = [];
+        budgetSection.hidden = true;
         list.innerHTML = "<li class='muted'>Sign in to view tasks.</li>";
       }
     }
@@ -556,6 +606,224 @@
       }
     }
 
+    function currentCurrency() {
+      const h = HOUSEHOLDS.find((x) => x.id === HID);
+      return (h && h.currency) || "USD";
+    }
+
+    function money(cents) {
+      return (cents / 100).toLocaleString(undefined, { style: "currency", currency: currentCurrency() });
+    }
+
+    function categoryName(id) {
+      const c = CATEGORIES.find((x) => x.id === id);
+      return c ? c.name : "Uncategorized";
+    }
+
+    function renderCategoryOptions() {
+      const currentExpense = expenseCategory.value;
+      const currentLimit = limitCategory.value;
+      for (const select of [expenseCategory, limitCategory]) {
+        select.innerHTML = "";
+        for (const c of CATEGORIES) {
+          const option = document.createElement("option");
+          option.value = String(c.id);
+          option.textContent = c.name;
+          select.append(option);
+        }
+      }
+      if (currentExpense) expenseCategory.value = currentExpense;
+      if (currentLimit) limitCategory.value = currentLimit;
+    }
+
+    function renderExpenses(expenses) {
+      expenseList.innerHTML = "";
+      if (!expenses.length) {
+        expenseList.innerHTML = "<li class='muted'>No expenses yet.</li>";
+        return;
+      }
+      for (const e of expenses) {
+        const li = document.createElement("li");
+        const amount = document.createElement("span");
+        amount.className = "title";
+        amount.textContent = `${money(e.amount_cents)} · ${categoryName(e.category_id)}`;
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        meta.textContent = `${labelFor(e.payer_id)} · ${e.date}`;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "editBtn";
+        del.textContent = "Delete";
+        del.setAttribute("aria-label", `Delete expense ${e.id}`);
+        del.addEventListener("click", () => deleteExpense(e.id));
+        li.append(amount, meta, del);
+        expenseList.append(li);
+      }
+    }
+
+    function renderSummary(summary) {
+      if (!summary || !summary.month) return;
+      const parts = (summary.by_category || []).map((r) => `${r.category || "Uncategorized"} ${money(r.total_cents)}`);
+      budgetSummary.textContent = `${summary.month}: ${money(summary.total_cents || 0)} total` + (parts.length ? ` — ${parts.join(" · ")}` : "");
+    }
+
+    function renderBalances(balances) {
+      balanceList.innerHTML = "";
+      if (!balances.length) {
+        balanceList.innerHTML = "<li class='muted'>No balances.</li>";
+        return;
+      }
+      for (const b of balances) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.className = "title";
+        name.textContent = labelFor(b.user_id);
+        const net = document.createElement("span");
+        net.className = "meta";
+        net.textContent = b.net_cents >= 0 ? `is owed ${money(b.net_cents)}` : `owes ${money(-b.net_cents)}`;
+        li.append(name, net);
+        balanceList.append(li);
+      }
+    }
+
+    function renderLimits(limits, alerts) {
+      LIMITS = limits;
+      limitList.innerHTML = "";
+      if (!limits.length) {
+        limitList.innerHTML = "<li class='muted'>No limits for this month.</li>";
+      }
+      for (const l of limits) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.className = "title";
+        name.textContent = `${l.category} — ${money(l.spent_cents)} of ${money(l.limit_cents)}`;
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        meta.textContent = l.over ? `over by ${money(-l.remaining_cents)}` : `${money(l.remaining_cents)} left`;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "editBtn";
+        del.textContent = "Remove";
+        del.setAttribute("aria-label", `Remove ${l.category} limit`);
+        del.addEventListener("click", () => deleteLimit(l.id));
+        li.append(name, meta, del);
+        limitList.append(li);
+      }
+      budgetAlerts.hidden = !alerts.length;
+      budgetAlerts.textContent = alerts.length
+        ? `Over budget: ${alerts.map((a) => `${a.category} ${money(a.spent_cents)} of ${money(a.limit_cents)}`).join(" · ")}`
+        : "";
+    }
+
+    async function loadBudget() {
+      if (!HID) return;
+      budgetStatus.textContent = "";
+      budgetStatus.className = "muted";
+      try {
+        const month = new Date().toISOString().slice(0, 7);
+        const [cats, expenses, summary, budgets, balances] = await Promise.all([
+          fetch(`/api/households/${HID}/categories`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/expenses`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/expenses/summary?month=${month}`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/budgets?month=${month}`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/balances`).then((r) => r.json()).catch(() => ({})),
+        ]);
+        CATEGORIES = cats.categories || [];
+        renderCategoryOptions();
+        renderExpenses(expenses.expenses || []);
+        renderSummary(summary);
+        renderLimits(budgets.budgets || [], budgets.alerts || []);
+        renderBalances(balances.balances || []);
+        budgetSection.hidden = false;
+      } catch {
+        budgetStatus.textContent = "Failed to load budget.";
+        budgetStatus.className = "error";
+      }
+    }
+
+    async function deleteLimit(id) {
+      if (!confirm("Remove this budget limit?")) return;
+      const res = await fetch(`/api/households/${HID}/budgets/${id}`, { method: "DELETE" });
+      if (!res.ok) {
+        budgetStatus.textContent = "Failed to remove limit.";
+        budgetStatus.className = "error";
+        return;
+      }
+      loadBudget();
+    }
+
+    limitForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const limit_cents = Math.round(Number(limitAmount.value) * 100);
+      if (!limit_cents || limit_cents <= 0) return;
+      const month = limitMonth.value || new Date().toISOString().slice(0, 7);
+      const category_id = Number(limitCategory.value);
+      const existing = LIMITS.find((l) => l.category_id === category_id && l.month === month);
+      const url = existing ? `/api/households/${HID}/budgets/${existing.id}` : `/api/households/${HID}/budgets`;
+      budgetStatus.textContent = "";
+      budgetStatus.className = "muted";
+      try {
+        const res = await fetch(url, {
+          method: existing ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(existing ? { limit_cents } : { category_id, month, limit_cents }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          budgetStatus.textContent = data?.error?.message || "Failed to save limit.";
+          budgetStatus.className = "error";
+          return;
+        }
+        limitAmount.value = "";
+        loadBudget();
+      } catch {
+        budgetStatus.textContent = "Failed to save limit.";
+        budgetStatus.className = "error";
+      }
+    });
+
+    async function deleteExpense(id) {
+      if (!confirm("Delete this expense?")) return;
+      const res = await fetch(`/api/households/${HID}/expenses/${id}`, { method: "DELETE" });
+      if (!res.ok) {
+        budgetStatus.textContent = "Failed to delete expense.";
+        budgetStatus.className = "error";
+        return;
+      }
+      loadBudget();
+    }
+
+    expenseForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const amount_cents = Math.round(Number(expenseAmount.value) * 100);
+      if (!amount_cents || amount_cents <= 0) return;
+      budgetStatus.textContent = "";
+      budgetStatus.className = "muted";
+      try {
+        const res = await fetch(`/api/households/${HID}/expenses`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            amount_cents,
+            date: expenseDate.value,
+            category_id: Number(expenseCategory.value),
+            payer_id: expensePayer.value || undefined,
+          }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          budgetStatus.textContent = data?.error?.message || "Failed to add expense.";
+          budgetStatus.className = "error";
+          return;
+        }
+        expenseAmount.value = "";
+        loadBudget();
+      } catch {
+        budgetStatus.textContent = "Failed to add expense.";
+        budgetStatus.className = "error";
+      }
+    });
+
     async function toggle(id, completed) {
       await fetch(`/api/households/${HID}/tasks/${id}`, {
         method: "PATCH",
@@ -588,6 +856,7 @@
       list.innerHTML = "";
       await loadMembers();
       load();
+      loadBudget();
     });
 
     for (const select of [filterAssignee, filterStatus, filterPriority, filterDue]) {
@@ -699,6 +968,7 @@
             householdSelect.value = HID;
           }
           await loadMembers();
+          loadBudget();
           status.textContent = "Invite accepted.";
           status.className = "muted";
         } else {

@@ -151,6 +151,98 @@ async function resolveAssignee(
   return { ok: true, value: id };
 }
 
+const DEFAULT_CATEGORIES = ["Food", "Rent", "Utilities", "Transport", "Entertainment", "Other"];
+const SPLIT_METHODS = ["equal", "percent", "amount", "shares"] as const;
+type SplitMethod = (typeof SPLIT_METHODS)[number];
+
+type SplitInput = { user_id: string; value: number };
+type SplitRow = { user_id: string; share_value: number; amount_cents: number };
+
+async function ensureCategories(db: Db, householdId: string): Promise<void> {
+  for (const name of DEFAULT_CATEGORIES) {
+    await db
+      .prepare("INSERT OR IGNORE INTO categories (household_id, name, is_default) VALUES (?, ?, 1)")
+      .bind(householdId, name)
+      .run();
+  }
+}
+
+function isIsoDate(value: unknown): value is string {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+function isIsoMonth(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}$/.test(value)) return false;
+  const month = Number(value.slice(5, 7));
+  return month >= 1 && month <= 12;
+}
+
+// Split `amount` cents by non-negative weights, handing the rounding remainder to one participant.
+function allocateCents(amount: number, weights: number[], remainderIndex: number): number[] {
+  const total = weights.reduce((a, b) => a + b, 0);
+  const cents = weights.map((w) => Math.floor((amount * w) / total));
+  cents[remainderIndex] += amount - cents.reduce((a, b) => a + b, 0);
+  return cents;
+}
+
+function computeSplits(
+  amount: number,
+  method: SplitMethod,
+  inputs: SplitInput[],
+  memberIds: string[],
+  payerId: string,
+): { ok: true; splits: SplitRow[] } | { ok: false; message: string } {
+  const participants = inputs.length ? inputs : memberIds.map((user_id) => ({ user_id, value: 1 }));
+  if (method !== "equal" && !inputs.length) return { ok: false, message: "splits required for this split_method" };
+  if (participants.some((p) => !memberIds.includes(p.user_id))) {
+    return { ok: false, message: "split user must be a household member" };
+  }
+  if (new Set(participants.map((p) => p.user_id)).size !== participants.length) {
+    return { ok: false, message: "splits must not repeat a member" };
+  }
+
+  if (method === "amount") {
+    const cents = participants.map((p) => p.value);
+    if (cents.some((c) => !Number.isInteger(c) || c < 0)) {
+      return { ok: false, message: "split amounts must be non-negative integer cents" };
+    }
+    if (cents.reduce((a, b) => a + b, 0) !== amount) {
+      return { ok: false, message: "split amounts must sum to amount_cents" };
+    }
+    return {
+      ok: true,
+      splits: participants.map((p, i) => ({ user_id: p.user_id, share_value: p.value, amount_cents: cents[i] })),
+    };
+  }
+
+  const weights = participants.map((p) => (method === "equal" ? 1 : p.value));
+  if (weights.some((w) => !Number.isFinite(w) || w <= 0)) {
+    return { ok: false, message: "split values must be positive" };
+  }
+  if (method === "percent" && Math.round(weights.reduce((a, b) => a + b, 0)) !== 100) {
+    return { ok: false, message: "percent splits must sum to 100" };
+  }
+  const payerIndex = participants.findIndex((p) => p.user_id === payerId);
+  const cents = allocateCents(amount, weights, payerIndex >= 0 ? payerIndex : 0);
+  return {
+    ok: true,
+    splits: participants.map((p, i) => ({ user_id: p.user_id, share_value: p.value, amount_cents: cents[i] })),
+  };
+}
+
+const BUDGET_SELECT =
+  "SELECT b.id, b.category_id, c.name AS category, b.month, b.limit_cents, COALESCE((SELECT SUM(e.amount_cents) FROM expenses e WHERE e.household_id = b.household_id AND e.category_id = b.category_id AND e.voided = 0 AND substr(e.date, 1, 7) = b.month), 0) AS spent_cents FROM budget_limits b JOIN categories c ON c.id = b.category_id";
+
+function enrichBudget(row: any): any {
+  const spent = row.spent_cents ?? 0;
+  return { ...row, spent_cents: spent, remaining_cents: row.limit_cents - spent, over: spent > row.limit_cents };
+}
+
+async function budgetById(db: Db, householdId: string, id: number): Promise<any | null> {
+  const row = await db.prepare(`${BUDGET_SELECT} WHERE b.id = ? AND b.household_id = ?`).bind(id, householdId).first();
+  return row ? enrichBudget(row) : null;
+}
+
 export async function handle(request: Request, ctx: Ctx): Promise<Response> {
   const { db, auth, origin, resendApiKey, resendFrom } = ctx;
   const url = new URL(request.url);
@@ -641,6 +733,294 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       await db.prepare("DELETE FROM tasks WHERE id = ? AND household_id = ?").bind(taskId, hid).run();
       return new Response(null, { status: 204 });
     }
+  }
+
+  // /api/households/:hid/categories
+  const categoriesMatch = path.match(/^\/api\/households\/([^/]+)\/categories$/);
+  if (categoriesMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(categoriesMatch[1]);
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+    await ensureCategories(db, hid);
+
+    if (method === "GET") {
+      const res = await db
+        .prepare("SELECT id, name, is_default FROM categories WHERE household_id = ? ORDER BY is_default DESC, name")
+        .bind(hid)
+        .all();
+      return json({ categories: res.results || [] }, 200, PRIVATE);
+    }
+
+    if (method === "POST") {
+      if (mem.role === "guest") return forbidden();
+      const body = await parseBody(request);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (!name) return validation("name required");
+      const duplicate = await db
+        .prepare("SELECT id FROM categories WHERE household_id = ? AND name = ? COLLATE NOCASE")
+        .bind(hid, name)
+        .first();
+      if (duplicate) return conflict("category_exists", "Category already exists");
+      const info = await db.prepare("INSERT INTO categories (household_id, name) VALUES (?, ?)").bind(hid, name).run();
+      const row = await db.prepare("SELECT id, name, is_default FROM categories WHERE id = ?").bind(info.meta.last_row_id).first();
+      return json({ category: row }, 201, PRIVATE);
+    }
+
+    return notFound();
+  }
+
+  // /api/households/:hid/budgets(/:id) — per-category monthly limits (FR-026)
+  const budgetsMatch = path.match(/^\/api\/households\/([^/]+)\/budgets(?:\/(\d+))?$/);
+  if (budgetsMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(budgetsMatch[1]);
+    const budgetId = budgetsMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+
+    if (method === "GET" && !budgetId) {
+      const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
+      if (!isIsoMonth(month)) return validation("month must be YYYY-MM");
+      const res = await db
+        .prepare(`${BUDGET_SELECT} WHERE b.household_id = ? AND b.month = ? ORDER BY c.name`)
+        .bind(hid, month)
+        .all();
+      const budgets = ((res.results || []) as any[]).map(enrichBudget);
+      return json({ month, budgets, alerts: budgets.filter((b) => b.over) }, 200, PRIVATE);
+    }
+
+    // Owners manage limits (design §8); members may read them.
+    if (mem.role !== "owner") return forbidden();
+
+    if (method === "POST" && !budgetId) {
+      const body = await parseBody(request);
+      const month = typeof body.month === "string" ? body.month : "";
+      if (!isIsoMonth(month)) return validation("month must be YYYY-MM");
+      const limit = body.limit_cents;
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
+        return validation("limit_cents must be a positive integer");
+      }
+      const category = (await db
+        .prepare("SELECT id FROM categories WHERE id = ? AND household_id = ?")
+        .bind(body.category_id, hid)
+        .first()) as any;
+      if (!category) return validation("unknown category_id");
+      const duplicate = await db
+        .prepare("SELECT id FROM budget_limits WHERE household_id = ? AND category_id = ? AND month = ?")
+        .bind(hid, category.id, month)
+        .first();
+      if (duplicate) return conflict("budget_exists", "A limit already exists for that category and month");
+      const info = await db
+        .prepare("INSERT INTO budget_limits (household_id, category_id, month, limit_cents) VALUES (?, ?, ?, ?)")
+        .bind(hid, category.id, month, limit)
+        .run();
+      return json({ budget: await budgetById(db, hid, info.meta.last_row_id) }, 201, PRIVATE);
+    }
+
+    if (method === "PATCH" && budgetId) {
+      const existing = await db
+        .prepare("SELECT id FROM budget_limits WHERE id = ? AND household_id = ?")
+        .bind(budgetId, hid)
+        .first();
+      if (!existing) return notFound();
+      const body = await parseBody(request);
+      const limit = body.limit_cents;
+      if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
+        return validation("limit_cents must be a positive integer");
+      }
+      await db.prepare("UPDATE budget_limits SET limit_cents = ? WHERE id = ?").bind(limit, budgetId).run();
+      return json({ budget: await budgetById(db, hid, Number(budgetId)) }, 200, PRIVATE);
+    }
+
+    if (method === "DELETE" && budgetId) {
+      const existing = await db
+        .prepare("SELECT id FROM budget_limits WHERE id = ? AND household_id = ?")
+        .bind(budgetId, hid)
+        .first();
+      if (!existing) return notFound();
+      await db.prepare("DELETE FROM budget_limits WHERE id = ?").bind(budgetId).run();
+      return new Response(null, { status: 204 });
+    }
+
+    return notFound();
+  }
+
+  // /api/households/:hid/expenses/summary?month=YYYY-MM
+  const summaryMatch = path.match(/^\/api\/households\/([^/]+)\/expenses\/summary$/);
+  if (summaryMatch && method === "GET") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(summaryMatch[1]);
+    if (!(await getMembership(db, hid, user.sub))) return forbidden();
+
+    const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
+    if (!isIsoMonth(month)) return validation("month must be YYYY-MM");
+    const res = await db
+      .prepare(
+        "SELECT c.name AS category, SUM(e.amount_cents) AS total_cents, COUNT(*) AS count FROM expenses e LEFT JOIN categories c ON c.id = e.category_id WHERE e.household_id = ? AND e.voided = 0 AND substr(e.date, 1, 7) = ? GROUP BY e.category_id ORDER BY total_cents DESC",
+      )
+      .bind(hid, month)
+      .all();
+    const byCategory = (res.results || []) as any[];
+    return json(
+      {
+        month,
+        total_cents: byCategory.reduce((a, r) => a + r.total_cents, 0),
+        count: byCategory.reduce((a, r) => a + r.count, 0),
+        by_category: byCategory,
+      },
+      200,
+      PRIVATE,
+    );
+  }
+
+  // /api/households/:hid/balances
+  const balancesMatch = path.match(/^\/api\/households\/([^/]+)\/balances$/);
+  if (balancesMatch && method === "GET") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(balancesMatch[1]);
+    if (!(await getMembership(db, hid, user.sub))) return forbidden();
+
+    const res = await db
+      .prepare(
+        "SELECT m.user_id, COALESCE((SELECT SUM(e.amount_cents) FROM expenses e WHERE e.household_id = m.household_id AND e.payer_id = m.user_id AND e.voided = 0), 0) AS paid_cents, COALESCE((SELECT SUM(s.amount_cents) FROM expense_splits s JOIN expenses e ON e.id = s.expense_id WHERE e.household_id = m.household_id AND e.voided = 0 AND s.user_id = m.user_id), 0) AS owed_cents FROM memberships m WHERE m.household_id = ? AND m.active = 1 ORDER BY m.joined_at, m.user_id",
+      )
+      .bind(hid)
+      .all();
+    const balances = ((res.results || []) as any[]).map((r) => ({ ...r, net_cents: r.paid_cents - r.owed_cents }));
+    return json({ balances }, 200, PRIVATE);
+  }
+
+  // /api/households/:hid/expenses(/:id)
+  const expensesMatch = path.match(/^\/api\/households\/([^/]+)\/expenses(?:\/(\d+))?$/);
+  if (expensesMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(expensesMatch[1]);
+    const expenseId = expensesMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+
+    if (method === "GET" && !expenseId) {
+      const res = await db
+        .prepare(
+          "SELECT id, amount_cents, currency, category_id, date, payer_id, split_method, notes, created_by, created_at FROM expenses WHERE household_id = ? AND voided = 0 ORDER BY date DESC, id DESC",
+        )
+        .bind(hid)
+        .all();
+      const expenses = (res.results || []) as any[];
+      const splitRes = await db
+        .prepare(
+          "SELECT s.expense_id, s.user_id, s.share_value, s.amount_cents FROM expense_splits s JOIN expenses e ON e.id = s.expense_id WHERE e.household_id = ? AND e.voided = 0 ORDER BY s.expense_id, s.user_id",
+        )
+        .bind(hid)
+        .all();
+      const splitsByExpense = new Map<number, SplitRow[]>();
+      for (const s of (splitRes.results || []) as any[]) {
+        const list = splitsByExpense.get(s.expense_id) || [];
+        list.push({ user_id: s.user_id, share_value: s.share_value, amount_cents: s.amount_cents });
+        splitsByExpense.set(s.expense_id, list);
+      }
+      for (const e of expenses) e.splits = splitsByExpense.get(e.id) || [];
+      return json({ expenses }, 200, PRIVATE);
+    }
+
+    if (method === "POST" && !expenseId) {
+      if (mem.role === "guest") return forbidden();
+      const body = await parseBody(request);
+      const amount = body.amount_cents;
+      if (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0) {
+        return validation("amount_cents must be a positive integer");
+      }
+      if (!isIsoDate(body.date)) return validation("date must be YYYY-MM-DD");
+
+      await ensureCategories(db, hid);
+      let categoryId: number;
+      if (body.category_id !== undefined && body.category_id !== null) {
+        const category = (await db
+          .prepare("SELECT id FROM categories WHERE id = ? AND household_id = ?")
+          .bind(body.category_id, hid)
+          .first()) as any;
+        if (!category) return validation("unknown category_id");
+        categoryId = category.id;
+      } else {
+        const first = (await db
+          .prepare("SELECT id FROM categories WHERE household_id = ? ORDER BY is_default DESC, id LIMIT 1")
+          .bind(hid)
+          .first()) as any;
+        categoryId = first.id;
+      }
+
+      const payerId = typeof body.payer_id === "string" && body.payer_id.trim() ? body.payer_id.trim() : user.sub;
+      if (!(await getMembership(db, hid, payerId))) return validation("payer_id must be a household member");
+
+      const splitMethod = typeof body.split_method === "string" ? body.split_method : "equal";
+      if (!(SPLIT_METHODS as readonly string[]).includes(splitMethod)) {
+        return validation("split_method must be equal, percent, amount, or shares");
+      }
+      const inputs: SplitInput[] = Array.isArray(body.splits)
+        ? (body.splits as any[]).map((s) => ({
+            user_id: typeof s?.user_id === "string" ? s.user_id : "",
+            value: typeof s?.value === "number" ? s.value : 0,
+          }))
+        : [];
+      const memberRes = await db
+        .prepare("SELECT user_id FROM memberships WHERE household_id = ? AND active = 1")
+        .bind(hid)
+        .all();
+      const memberIds = ((memberRes.results || []) as any[]).map((m) => m.user_id);
+      const computed = computeSplits(amount, splitMethod as SplitMethod, inputs, memberIds, payerId);
+      if (!computed.ok) return validation(computed.message);
+
+      const household = (await db.prepare("SELECT currency FROM households WHERE id = ?").bind(hid).first()) as any;
+      const notes = typeof body.notes === "string" && body.notes.trim() ? body.notes.trim() : null;
+      const info = await db
+        .prepare(
+          "INSERT INTO expenses (household_id, amount_cents, currency, category_id, date, payer_id, split_method, notes, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(hid, amount, household?.currency || "USD", categoryId, body.date, payerId, splitMethod, notes, user.sub)
+        .run();
+      const id = info.meta.last_row_id;
+      for (const split of computed.splits) {
+        await db
+          .prepare("INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)")
+          .bind(id, split.user_id, split.share_value, split.amount_cents)
+          .run();
+      }
+      await db
+        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'expense.create', ?)")
+        .bind(hid, user.sub, String(id))
+        .run();
+      const row = (await db
+        .prepare(
+          "SELECT id, amount_cents, currency, category_id, date, payer_id, split_method, notes, created_by, created_at FROM expenses WHERE id = ?",
+        )
+        .bind(id)
+        .first()) as any;
+      return json({ expense: { ...row, splits: computed.splits } }, 201, PRIVATE);
+    }
+
+    if (method === "DELETE" && expenseId) {
+      const existing = (await db
+        .prepare("SELECT id, created_by FROM expenses WHERE id = ? AND household_id = ?")
+        .bind(expenseId, hid)
+        .first()) as any;
+      if (!existing) return notFound();
+      if (mem.role !== "owner" && existing.created_by !== user.sub) return forbidden();
+      await db.prepare("DELETE FROM expense_splits WHERE expense_id = ?").bind(expenseId).run();
+      await db.prepare("DELETE FROM expenses WHERE id = ? AND household_id = ?").bind(expenseId, hid).run();
+      await db
+        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'expense.delete', ?)")
+        .bind(hid, user.sub, String(expenseId))
+        .run();
+      return new Response(null, { status: 204 });
+    }
+
+    return notFound();
   }
 
   return notFound();

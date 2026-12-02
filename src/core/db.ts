@@ -57,6 +57,48 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS categories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (household_id, name),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS expenses (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'USD',
+  category_id INTEGER,
+  date TEXT NOT NULL,
+  payer_id TEXT NOT NULL,
+  split_method TEXT NOT NULL DEFAULT 'equal',
+  notes TEXT,
+  voided INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (category_id) REFERENCES categories(id)
+);
+CREATE TABLE IF NOT EXISTS expense_splits (
+  expense_id INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  share_value REAL NOT NULL DEFAULT 0,
+  amount_cents INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (expense_id, user_id),
+  FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS budget_limits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  category_id INTEGER NOT NULL,
+  month TEXT NOT NULL,
+  limit_cents INTEGER NOT NULL,
+  UNIQUE (household_id, category_id, month),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
+);
 `;
 
 export interface DbStatement {
