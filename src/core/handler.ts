@@ -335,17 +335,59 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
     if (method === "PATCH" && taskId) {
       const body = await parseBody(request);
-      if (body.completed === true) {
-        await db
-          .prepare("UPDATE tasks SET status = 'done', completed_by = ?, completed_at = datetime('now') WHERE id = ? AND household_id = ?")
-          .bind(user.sub, taskId, hid)
-          .run();
-      } else if (body.completed === false) {
-        await db
-          .prepare("UPDATE tasks SET status = 'open', completed_by = NULL, completed_at = NULL WHERE id = ? AND household_id = ?")
-          .bind(taskId, hid)
-          .run();
+      const sets: string[] = [];
+      const params: any[] = [];
+
+      if (body.title !== undefined) {
+        if (typeof body.title !== "string" || !body.title.trim()) return validation("title required");
+        sets.push("title = ?");
+        params.push(body.title.trim());
       }
+
+      if (body.description !== undefined) {
+        if (body.description !== null && typeof body.description !== "string") {
+          return validation("description must be a string");
+        }
+        sets.push("description = ?");
+        params.push(body.description ?? null);
+      }
+
+      if (body.assignee_id !== undefined) {
+        const assignee = await resolveAssignee(db, hid, body.assignee_id);
+        if (!assignee.ok) return validation("assignee_id must be a household member");
+        sets.push("assignee_id = ?");
+        params.push(assignee.value);
+      }
+
+      if (body.due_at !== undefined) {
+        if (body.due_at === null) {
+          sets.push("due_at = ?");
+          params.push(null);
+        } else if (isValidDate(body.due_at)) {
+          sets.push("due_at = ?");
+          params.push(body.due_at.trim());
+        } else {
+          return validation("due_at must be a valid date");
+        }
+      }
+
+      if (body.priority !== undefined) {
+        if (!isPriority(body.priority)) return validation("priority must be low, medium, or high");
+        sets.push("priority = ?");
+        params.push(body.priority);
+      }
+
+      if (body.completed === true) {
+        sets.push("status = 'done'", "completed_by = ?", "completed_at = datetime('now')");
+        params.push(user.sub);
+      } else if (body.completed === false) {
+        sets.push("status = 'open'", "completed_by = NULL", "completed_at = NULL");
+      }
+
+      if (sets.length === 0) return validation("no supported fields to update");
+
+      params.push(taskId, hid);
+      await db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ? AND household_id = ?`).bind(...params).run();
       const row = await db
         .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ? AND household_id = ?`)
         .bind(taskId, hid)
