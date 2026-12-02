@@ -1,10 +1,10 @@
-<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.1)" (rev 5, synced 2026-12-02). -->
+<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.2, V2)" (rev 6, synced 2026-12-02). -->
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231b1-8746-78b6-8498-b9683cd679a8 -->
 
-# HouseHolder — Requirements Traceability Matrix (v0.1)
+# HouseHolder — Requirements Traceability Matrix (v0.2, V2)
 
-**Source:** `docs/requirements.md` (artifact rev 6). **Status:** v1 = Tasks + households/members; Budget, Inventory, and Calendar deferred to v1.1 (2026-12-02).
+**Source:** `docs/requirements-v2.md` (V2), `docs/requirements.md` (v0.1, rev 6). **Status:** v1 = Tasks + households/members (shipped); V2 = Budget, Inventory, Calendar, receipts, in-app notifications (in progress).
 
 Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e tags in brackets).
 
@@ -27,53 +27,53 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | FR-011 | tasks.recur | [unit] recurrence calc; [int] instance generation |
 | FR-012 | tasks.complete | [int] audit who/when; [e2e] mark complete |
 | FR-013 | tasks.filter | [e2e] filter by assignee/status/due |
-| FR-014 | tasks.gamify | [unit] points calc (if kept) |
-| FR-015 | tasks.comments | [int] attach/comment CRUD |
 
-## Deferred to v1.1
-
-### Budget & expenses
+## V2 — Budget & expenses
 | Req | Module | Planned tests |
 |---|---|---|
-| FR-020 | expenses.crud | [unit] split calc; [e2e] record expense |
-| FR-021 | categories | [unit] default+custom; [int] uniqueness |
-| FR-022 | expenses.split | [unit] equal/%/amount/shares; rounding |
-| FR-023 | bills.recur | [int] reminder scheduling |
-| FR-024 | reports.monthly | [int] aggregation; [e2e] chart renders |
-| FR-025 | balances.settle | [unit] net balance; [e2e] settle flow |
-| FR-026 | budgets.limit | [int] threshold alerts |
-| FR-060 | expenses.crud | [int] receipt upload (proxied) + link to expense |
+| FR-020 | expenses.crud | [unit] amount/date/payer validation; [int] create returns 201; [e2e] record expense |
+| FR-021 | categories | [unit] default+custom; [int] uniqueness per household |
+| FR-022 | expenses.split | [unit] equal/%/amount/shares; rounding to 1 cent; percentages sum 100 |
+| FR-023 | bills.recur | [int] next instance on due date; duplicate guard |
+| FR-024 | reports.monthly | [int] aggregation by category; excludes voided |
+| FR-025 | balances.settle | [unit] net balance; [e2e] settle flow; balances adjusted |
+| FR-026 | budgets.limit | [int] threshold alert when exceeded |
+| FR-060 | receipts.upload | [int] R2 store + metadata; [e2e] upload/download; membership check |
 
-### Inventory & shopping
+## V2 — Inventory & shopping
 | Req | Module | Planned tests |
 |---|---|---|
-| FR-030 | inventory.item | [unit] validation; [e2e] add item |
-| FR-031 | inventory.alerts | [int] low-stock/expiry triggers |
+| FR-030 | inventory.item | [unit] validation (qty≥0); [e2e] add item |
+| FR-031 | inventory.alerts | [int] low-stock/expiry triggers; notification created |
 | FR-032 | shopping.list | [e2e] add/check-off/from-low-stock |
 
-### Calendar & reminders
+## V2 — Calendar & reminders
 | Req | Module | Planned tests |
 |---|---|---|
-| FR-040 | calendar.events | [e2e] create/view shared event |
-| FR-041 | reminders | [int] in-app delivery; [e2e] opt-in email |
-| FR-042 | calendar.recur | [unit] recurrence |
+| FR-040 | calendar.events | [e2e] create/view shared event; visibility to members |
+| FR-041 | reminders | [int] in-app delivery at remind_at; [e2e] opt-in (email deferred) |
+| FR-042 | calendar.recur | [unit] recurrence; [int] instance generation |
 
-## Deferred to v2 (not in v1 test plan)
+## V2 — Notifications
 | Req | Module | Planned tests |
 |---|---|---|
-| FR-014 | tasks.gamify | deferred (gamification) |
-| FR-015 | tasks.comments | deferred (comments) |
-| FR-033 | inventory.scan | deferred (barcode) |
-| FR-034 | inventory.history | deferred (price history) |
+| FR-070 | notif.center | [int] create on events; unread count; mark read; read-all |
+
+## Deferred beyond V2 (not in V2 test plan)
+| Req | Module | Planned tests |
+|---|---|---|
+| FR-014 | tasks.gamify | cut (Won't) |
+| FR-015 | tasks.comments | deferred (comments/attachments) |
+| FR-033 | inventory.scan | deferred (barcode; needs mobile camera/PWA) |
+| FR-034 | inventory.history | deferred (price tracking) |
 | FR-043 | calendar.export | deferred (ICS export) |
 | FR-050 | maintenance.log | deferred (maintenance) |
 | FR-051 | maintenance.remind | deferred |
 | FR-052 | maintenance.contacts | deferred |
 | FR-061 | docs.search | deferred (tag & search) |
 | FR-062 | docs.link | deferred (linking) |
-| FR-070 | notif.center | deferred (notifications) |
-| FR-071 | notif.email | deferred |
-| FR-072 | notif.push | deferred |
+| FR-071 | notif.email | deferred (email) |
+| FR-072 | notif.push | deferred (push; needs PWA/push infra) |
 
 ## Non-functional
 | Req | Module | Planned tests |
@@ -84,10 +84,10 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | NFR-004 | infra | [ops] uptime monitoring |
 | NFR-005 | a11y | [a11y] axe/WCAG 2.1 AA |
 | NFR-006 | ui/responsive | [e2e] mobile viewport smoke |
-| NFR-007 | data.export | [e2e] export JSON/CSV |
+| NFR-007 | data.export | [e2e] export JSON/CSV (incl. expenses) |
 | NFR-008 | backup | [ops] restore drill |
-| NFR-009 | audit | [int] membership/role change logged |
-| NFR-010 | i18n | [unit] no hardcoded strings (if kept) |
+| NFR-009 | audit | [int] membership/role/expense changes logged |
+| NFR-010 | i18n | deferred (English only V2) |
 
 ## Coverage by existing tests (v1)
 
@@ -103,7 +103,6 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 | FR-006 | handler.test.ts | settings PATCH + week_start reflected in list query |
 | FR-010 | parity (taskScenario, filterScenario); worker (task fields) | create/assign/due/priority, validation, delete |
 | FR-011 | handler.test.ts | recurrence generation; duplicate guarded on re-complete |
-| FR-012 | parity (taskScenario); worker (task fields) | complete → status=done with completed_by/when; reopen |
 | FR-012 | parity (taskScenario); worker (task fields) | complete → status=done with completed_by/when; reopen |
 | FR-013 | parity (filterScenario); worker (task fields and filters) | assignee/status/priority/due filters |
 | NFR-001 | tasks.test.ts; worker; parity | unauth → 401, foreign-origin writes → 403, health |
@@ -128,4 +127,4 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 
 ---
 
-**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope: household & members + tasks (12 FR) + NFR-001/NFR-002/NFR-007/NFR-009, exercised by the suite above. Implemented in v1: FR-001, FR-002, FR-003, FR-004, FR-005, FR-006, FR-010, FR-011, FR-012, FR-013; NFR-001, NFR-002, NFR-007, NFR-009. Budget, Inventory, and Calendar (FR-020–026, FR-030–032, FR-040–042, FR-060) deferred to v1.1. FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-070–072 deferred (v1.1 or v2). NFR-003–NFR-006, NFR-008, NFR-010 not yet covered.
+**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope (shipped): household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope (in progress): FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072. NFR-010 deferred (English only V2). V2 modules not yet implemented or tested.
