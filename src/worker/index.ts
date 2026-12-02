@@ -25,6 +25,10 @@ export default {
     const wrapped = auth.wrap(async (req: Request) => {
       const authRes = await auth.handle(req);
       if (authRes) return authRes;
+      const url = new URL(req.url);
+      if (!url.pathname.startsWith("/api/")) {
+        return env.ASSETS.fetch(req);
+      }
       return coreHandle(req, { db: env.DB, auth, origin });
     });
     return wrapped(request);

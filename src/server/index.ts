@@ -9,18 +9,27 @@ const auth = makeAuth(process.env.FREEBUFF_CLIENT_ID ?? "", origin, process.env.
 const port = Number(new URL(origin).port || 3000);
 
 // Serve UI file (Bun-specific).
-const uiFile = new URL("../../web/index.html", import.meta.url);
+const uiFile = new URL("../web/index.html", import.meta.url);
 
 export async function handle(req: Request): Promise<Response> {
   // Auth routes are served by auth.handle; if it returns a response, use it.
   const authRes = await auth.handle(req);
   if (authRes) return authRes;
+
+  const url = new URL(req.url);
+  if ((req.method === "GET" || req.method === "HEAD") && (url.pathname === "/" || url.pathname === "/index.html")) {
+    return new Response(req.method === "HEAD" ? null : Bun.file(uiFile), {
+      headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+  }
+
   return coreHandle(req, { db: wrappedDb, auth, origin });
 }
 
 if (import.meta.main) {
   const server = Bun.serve({
     port,
+    hostname: "127.0.0.1",
     fetch: auth.wrap((req: Request) => handle(req).catch((err) => {
       console.error(err);
       return new Response(JSON.stringify({ error: { code: "internal", message: "Internal error" } }), {
