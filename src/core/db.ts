@@ -20,6 +20,18 @@ CREATE TABLE IF NOT EXISTS memberships (
   PRIMARY KEY (household_id, user_id),
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS invitations (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL,
+  email TEXT,
+  role TEXT NOT NULL DEFAULT 'member',
+  invited_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at TEXT NOT NULL,
+  accepted_by TEXT,
+  accepted_at TEXT,
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   household_id TEXT NOT NULL,
