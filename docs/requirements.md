@@ -15,15 +15,15 @@
 ### 1.1 Purpose
 HouseHolder is a general household management application: a shared, multi-user space where the members of a household coordinate everyday life — tasks, money, inventory, calendar, maintenance, and documents — in one place instead of scattered apps.
 
-### 1.2 In scope (v1 — locked 2026-12-01)
-- Household creation, membership, and roles (foundational).
-- Tasks & chores with assignment, scheduling, recurrence, and completion tracking. (M)
-- Budget & expenses: categories, splitting, recurring bills, basic reports. (M)
-- Inventory & shopping: pantry items, expiry, shopping list, low-stock alerts. (M)
-- Shared calendar & reminders. (M)
-- Receipt/document storage linked to expenses (Should, receipt field on Expense).
+### 1.2 In scope (v1 — locked 2026-12-01; module scope revised 2026-12-02)
+- Household membership, roles, and invites (foundational). An auto-provisioned personal household replaces household creation in v1.
+- Tasks & chores with assignment, due dates, priority, filtering, and completion tracking. (M)
 
 ### 1.2.1 Deferred to later phases
+- Budget & expenses: categories, splitting, recurring bills, basic reports (FR-020…026) — deferred to v1.1 (2026-12-02).
+- Inventory & shopping: pantry items, expiry, shopping list, low-stock alerts (FR-030…034) — deferred to v1.1 (2026-12-02).
+- Shared calendar & reminders (FR-040…043) — deferred to v1.1 (2026-12-02).
+- Receipt/document storage linked to expenses (FR-060…062) — follows expenses; deferred.
 - Home maintenance log & reminders (Could).
 - Email/push notifications (Should/Could).
 - Points/rewards gamification (Could, may be cut).
@@ -145,17 +145,18 @@ Priority uses MoSCoW: **M** Must, **S** Should, **C** Could, **W** Won't (this r
 - Compliance: none identified; standard privacy practices.
 - Assumptions tagged `assumed — confirm` throughout; resolved 2026-12-01 (see Decisions log).
 
-### 5.1 Decisions log (2026-12-01)
+### 5.1 Decisions log
 
 | # | Question | Decision |
 |---|---|---|
-| 1 | v1 modules | Tasks, Budget, Inventory, Calendar (+ household/members, in-app notifications) |
+| 1 | v1 modules (2026-12-01) | Tasks, Budget, Inventory, Calendar (+ household/members, in-app notifications) |
 | 2 | Multi-household switching | Yes |
 | 3 | Monetization | Free |
 | 4 | Offline support | No |
 | 5 | Languages | English only |
 | 6 | Compliance | None |
 | 7 | In-app notifications (FR-070) | Deferred to v2 |
+| 8 | v1 module scope (2026-12-02) | Tasks only (+ household/members); Budget, Inventory, Calendar deferred to v1.1 — see `docs/design.md` §1 |
 
 ---
 
