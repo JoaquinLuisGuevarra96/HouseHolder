@@ -25,6 +25,22 @@ function isRole(value: unknown): value is Role {
 const PRIORITIES = ["low", "medium", "high"] as const;
 type Priority = (typeof PRIORITIES)[number];
 
+const RECURRENCES = ["daily", "weekly", "monthly"] as const;
+type Recurrence = (typeof RECURRENCES)[number];
+
+function isRecurrence(value: unknown): value is Recurrence | null {
+  return value === null || value === undefined || value === "none" || (typeof value === "string" && (RECURRENCES as readonly string[]).includes(value));
+}
+
+function advanceDue(due: string, recurrence: Recurrence): string | null {
+  const d = new Date(due);
+  if (Number.isNaN(d.getTime())) return null;
+  if (recurrence === "daily") d.setUTCDate(d.getUTCDate() + 1);
+  else if (recurrence === "weekly") d.setUTCDate(d.getUTCDate() + 7);
+  else if (recurrence === "monthly") d.setUTCMonth(d.getUTCMonth() + 1);
+  return d.toISOString();
+}
+
 function isPriority(value: unknown): value is Priority {
   return typeof value === "string" && (PRIORITIES as readonly string[]).includes(value);
 }
@@ -104,6 +120,23 @@ async function getMembership(db: Db, householdId: string, userId: string): Promi
     .bind(householdId, userId)
     .first();
   return (row as { role: Role } | null) ?? null;
+}
+
+async function sendInviteEmail(apiKey: string, from: string | undefined, email: string, inviteUrl: string): Promise<void> {
+  const sender = from || "HouseHolder <onboarding@resend.dev>";
+  await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      from: sender,
+      to: [email],
+      subject: "You're invited to a HouseHolder household",
+      html: `<p>You've been invited to join a household on HouseHolder.</p><p><a href="${inviteUrl}">Accept the invite</a></p><p>Or paste this link: ${inviteUrl}</p>`,
+    }),
+  });
 }
 
 async function resolveAssignee(
@@ -192,11 +225,81 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (!user) return unauthorized();
     const res = await db
       .prepare(
-        "SELECT h.id, h.name, h.currency, h.timezone, m.role FROM households h JOIN memberships m ON m.household_id = h.id WHERE m.user_id = ? AND m.active = 1",
+        "SELECT h.id, h.name, h.currency, h.timezone, h.week_start, m.role FROM households h JOIN memberships m ON m.household_id = h.id WHERE m.user_id = ? AND m.active = 1",
       )
       .bind(user.sub)
       .all();
     return json({ households: res.results || [] }, 200, PRIVATE);
+  }
+
+  // Household settings (owner only) + data export.
+  const householdMatch = path.match(/^\/api\/households\/([^/]+)$/);
+  if (householdMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(householdMatch[1]);
+    const me = await getMembership(db, hid, user.sub);
+    if (!me) return forbidden();
+
+    if (method === "PATCH") {
+      if (me.role !== "owner") return forbidden();
+      const body = await parseBody(request);
+      const sets: string[] = [];
+      const params: any[] = [];
+      if (body.name !== undefined) {
+        if (typeof body.name !== "string" || !body.name.trim()) return validation("name required");
+        sets.push("name = ?");
+        params.push(body.name.trim());
+      }
+      if (body.currency !== undefined) {
+        if (typeof body.currency !== "string" || !body.currency.trim()) return validation("currency required");
+        sets.push("currency = ?");
+        params.push(body.currency.trim().toUpperCase());
+      }
+      if (body.timezone !== undefined) {
+        if (typeof body.timezone !== "string" || !body.timezone.trim()) return validation("timezone required");
+        sets.push("timezone = ?");
+        params.push(body.timezone.trim());
+      }
+      if (body.week_start !== undefined) {
+        if (typeof body.week_start !== "string" || !body.week_start.trim()) return validation("week_start required");
+        sets.push("week_start = ?");
+        params.push(body.week_start.trim());
+      }
+      if (sets.length === 0) return validation("no supported fields to update");
+      params.push(hid);
+      await db.prepare(`UPDATE households SET ${sets.join(", ")} WHERE id = ?`).bind(...params).run();
+      await db
+        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'settings.update', ?)")
+        .bind(hid, user.sub, sets.join(","))
+        .run();
+      const row = await db
+        .prepare("SELECT id, name, currency, timezone, week_start FROM households WHERE id = ?")
+        .bind(hid)
+        .first();
+      return json({ household: row }, 200, PRIVATE);
+    }
+
+    if (method === "GET" && url.searchParams.get("export") !== null) {
+      const fmt = url.searchParams.get("format") || "json";
+      const hrow = await db.prepare("SELECT id, name, currency, timezone, week_start FROM households WHERE id = ?").bind(hid).first();
+      const members = (await db.prepare("SELECT user_id, role, joined_at, active FROM memberships WHERE household_id = ?").bind(hid).all()).results || [];
+      const tasks = (await db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE household_id = ? ORDER BY id`).bind(hid).all()).results || [];
+      if (fmt === "csv") {
+        const cols = TASK_COLUMNS.split(", ");
+        const lines = [cols.join(",")];
+        for (const t of tasks) {
+          lines.push(cols.map((c) => JSON.stringify((t as any)[c] ?? "")).join(","));
+        }
+        return new Response(lines.join("\n"), {
+          status: 200,
+          headers: { "Content-Type": "text/csv", ...PRIVATE },
+        });
+      }
+      return json({ household: hrow, members, tasks }, 200, PRIVATE);
+    }
+
+    return notFound();
   }
 
   // Accept an invite: the caller does not need to be a member yet.
@@ -270,15 +373,31 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .prepare("UPDATE memberships SET role = ? WHERE household_id = ? AND user_id = ? AND active = 1")
         .bind(body.role, hid, targetId)
         .run();
+      await db
+        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'role.change', ?)")
+        .bind(hid, user.sub, `${targetId}:${body.role}`)
+        .run();
       return json({ member: { user_id: targetId, role: body.role } }, 200, PRIVATE);
     }
 
     if (method === "DELETE" && targetId) {
       if (targetId === user.sub) return conflict("cannot_remove_self", "Owners cannot remove themselves");
-      if (!(await getMembership(db, hid, targetId))) return notFound();
+      const target = await getMembership(db, hid, targetId);
+      if (!target) return notFound();
+      if (target.role === "owner") {
+        const owners = (await db
+          .prepare("SELECT COUNT(*) AS n FROM memberships WHERE household_id = ? AND role = 'owner' AND active = 1")
+          .bind(hid)
+          .first()) as { n: number } | null;
+        if ((owners?.n ?? 0) <= 1) return conflict("last_owner", "Household must keep an owner");
+      }
       await db
         .prepare("UPDATE memberships SET active = 0 WHERE household_id = ? AND user_id = ?")
         .bind(hid, targetId)
+        .run();
+      await db
+        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'member.remove', ?)")
+        .bind(hid, user.sub, targetId)
         .run();
       return new Response(null, { status: 204 });
     }
@@ -309,24 +428,15 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       .prepare("SELECT id, household_id, email, role, expires_at FROM invitations WHERE id = ?")
       .bind(token)
       .first();
+    await db
+      .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'invite.create', ?)")
+      .bind(hid, user.sub, `${role}:${email ?? ""}`)
+      .run();
     // Best-effort email delivery; the token link remains the fallback.
     if (resendApiKey && email) {
       const inviteUrl = `${origin}/?invite=${encodeURIComponent(token)}`;
-      const from = resendFrom || "HouseHolder <onboarding@resend.dev>";
       try {
-        await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${resendApiKey}`,
-          },
-          body: JSON.stringify({
-            from,
-            to: [email],
-            subject: "You're invited to a HouseHolder household",
-            html: `<p>You've been invited to join a household on HouseHolder.</p><p><a href="${inviteUrl}">Accept the invite</a></p><p>Or paste this link: ${inviteUrl}</p>`,
-          }),
-        });
+        await sendInviteEmail(resendApiKey, resendFrom, email, inviteUrl);
       } catch {
         // Email failure must not fail invite creation; token link is the fallback.
       }
@@ -412,6 +522,12 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         priority = body.priority;
       }
 
+      let recurrence: Recurrence | null = null;
+      if (body.recurrence !== undefined && body.recurrence !== null && body.recurrence !== "none") {
+        if (!isRecurrence(body.recurrence)) return validation("recurrence must be daily, weekly, or monthly");
+        recurrence = body.recurrence as Recurrence;
+      }
+
       let due: string | null = null;
       if (body.due_at !== undefined && body.due_at !== null) {
         if (!isValidDate(body.due_at)) return validation("due_at must be a valid date");
@@ -423,15 +539,20 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
       const info = await db
         .prepare(
-          "INSERT INTO tasks (household_id, title, description, assignee_id, due_at, priority, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO tasks (household_id, title, description, assignee_id, due_at, priority, recurrence, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(hid, body.title.trim(), description, assignee.value, due, priority, user.sub)
+        .bind(hid, body.title.trim(), description, assignee.value, due, priority, recurrence, user.sub)
         .run();
       const row = await db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`).bind(info.meta.last_row_id).first();
       return json({ task: row }, 201, PRIVATE);
     }
 
     if (method === "PATCH" && taskId) {
+      const existing = await db
+        .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ? AND household_id = ?`)
+        .bind(taskId, hid)
+        .first();
+      if (!existing) return notFound();
       const body = await parseBody(request);
       const sets: string[] = [];
       const params: any[] = [];
@@ -475,6 +596,18 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         params.push(body.priority);
       }
 
+      if (body.recurrence !== undefined) {
+        if (body.recurrence === null || body.recurrence === "none") {
+          sets.push("recurrence = ?");
+          params.push(null);
+        } else if (isRecurrence(body.recurrence)) {
+          sets.push("recurrence = ?");
+          params.push(body.recurrence);
+        } else {
+          return validation("recurrence must be daily, weekly, monthly, or none");
+        }
+      }
+
       if (body.completed === true) {
         sets.push("status = 'done'", "completed_by = ?", "completed_at = datetime('now')");
         params.push(user.sub);
@@ -486,11 +619,21 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
       params.push(taskId, hid);
       await db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ? AND household_id = ?`).bind(...params).run();
+      if (body.completed === true && (existing as any).status !== "done" && (existing as any).recurrence && (existing as any).due_at) {
+        const nextDue = advanceDue((existing as any).due_at, (existing as any).recurrence);
+        if (nextDue) {
+          await db
+            .prepare(
+              "INSERT INTO tasks (household_id, title, description, assignee_id, due_at, priority, recurrence, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(hid, (existing as any).title, (existing as any).description, (existing as any).assignee_id, nextDue, (existing as any).priority, (existing as any).recurrence, user.sub)
+            .run();
+        }
+      }
       const row = await db
         .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ? AND household_id = ?`)
         .bind(taskId, hid)
         .first();
-      if (!row) return notFound();
       return json({ task: row }, 200, PRIVATE);
     }
 

@@ -38,6 +38,19 @@
     <button type="button" id="newHouseholdBtn">New household</button>
   </p>
 
+  <details id="settingsSection" hidden>
+    <summary>Household settings</summary>
+    <form id="settingsForm" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;margin:0.5rem 0;">
+      <input id="settingsName" type="text" placeholder="Name" required />
+      <input id="settingsCurrency" type="text" placeholder="Currency (USD)" style="width:7rem;" />
+      <input id="settingsTz" type="text" placeholder="Timezone (e.g. UTC)" style="width:11rem;" />
+      <select id="settingsWeekStart"><option value="monday">Monday</option><option value="sunday">Sunday</option></select>
+      <button type="submit">Save settings</button>
+    </form>
+    <button type="button" id="exportBtn">Export data (JSON)</button>
+    <button type="button" id="exportCsvBtn">Export tasks (CSV)</button>
+  </details>
+
   <details id="membersSection" hidden>
     <summary>Members &amp; invites</summary>
     <table id="membersTable" style="width:100%;border-collapse:collapse;margin:0.5rem 0;">
@@ -66,6 +79,12 @@
       <option value="low">Low</option>
       <option value="medium" selected>Medium</option>
       <option value="high">High</option>
+    </select>
+    <select id="recurrence" title="Repeat">
+      <option value="none" selected>Does not repeat</option>
+      <option value="daily">Daily</option>
+      <option value="weekly">Weekly</option>
+      <option value="monthly">Monthly</option>
     </select>
     <button type="submit">Add</button>
   </form>
@@ -111,11 +130,20 @@
     const assigneeSelect = document.getElementById("assignee");
     const dueInput = document.getElementById("due");
     const prioritySelect = document.getElementById("priority");
+    const recurrenceSelect = document.getElementById("recurrence");
     const filterAssignee = document.getElementById("filterAssignee");
     const filterStatus = document.getElementById("filterStatus");
     const filterPriority = document.getElementById("filterPriority");
     const filterDue = document.getElementById("filterDue");
     const newHouseholdBtn = document.getElementById("newHouseholdBtn");
+    const settingsSection = document.getElementById("settingsSection");
+    const settingsForm = document.getElementById("settingsForm");
+    const settingsName = document.getElementById("settingsName");
+    const settingsCurrency = document.getElementById("settingsCurrency");
+    const settingsTz = document.getElementById("settingsTz");
+    const settingsWeekStart = document.getElementById("settingsWeekStart");
+    const exportBtn = document.getElementById("exportBtn");
+    const exportCsvBtn = document.getElementById("exportCsvBtn");
     const membersSection = document.getElementById("membersSection");
     const membersBody = document.getElementById("membersBody");
     const inviteForm = document.getElementById("inviteForm");
@@ -222,12 +250,23 @@
       membersSection.hidden = !HID;
     }
 
+    function populateSettings() {
+      const h = (HOUSEHOLDS || []).find((x) => x.id === HID);
+      if (!h) return;
+      settingsName.value = h.name || "";
+      settingsCurrency.value = h.currency || "";
+      settingsTz.value = h.timezone || "UTC";
+      settingsWeekStart.value = h.week_start || "monday";
+    }
+
     async function loadMembers() {
       const res = await fetch(`/api/households/${HID}/members`);
       const data = await res.json().catch(() => ({}));
       MEMBERS = data.members || [];
       populateMembers();
       renderMembers();
+      populateSettings();
+      settingsSection.hidden = !HID || !isOwner();
     }
 
     async function changeRole(userId, role) {
@@ -321,7 +360,6 @@
         await loadMembers();
         if (new URLSearchParams(location.search).get("invite")) {
           await acceptInviteFromUrl();
-          await loadMembers();
         }
         addForm.hidden = false;
         filters.hidden = false;
@@ -337,6 +375,7 @@
         addForm.hidden = true;
         filters.hidden = true;
         householdRow.hidden = true;
+        settingsSection.hidden = true;
         householdSelect.innerHTML = "";
         HOUSEHOLDS = [];
         MEMBERS = [];
@@ -411,6 +450,17 @@
       }
       priority.value = task.priority || "medium";
 
+      const recurrence = document.createElement("select");
+      recurrence.name = "recurrence";
+      recurrence.setAttribute("aria-label", "Repeat");
+      for (const value of ["none", "daily", "weekly", "monthly"]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value === "none" ? "Does not repeat" : value.charAt(0).toUpperCase() + value.slice(1);
+        recurrence.append(option);
+      }
+      recurrence.value = task.recurrence || "none";
+
       const save = document.createElement("button");
       save.type = "submit";
       save.textContent = "Save";
@@ -424,7 +474,7 @@
         editBtn.hidden = false;
       });
 
-      form.append(assignee, due, priority, save, cancel);
+      form.append(assignee, due, priority, recurrence, save, cancel);
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         save.disabled = true;
@@ -438,6 +488,7 @@
               assignee_id: assignee.value || null,
               due_at: due.value || null,
               priority: priority.value,
+              recurrence: recurrence.value,
             }),
           });
           if (!res.ok) {
@@ -518,7 +569,7 @@
       e.preventDefault();
       const title = titleInput.value.trim();
       if (!title) return;
-      const body = { title, priority: prioritySelect.value };
+      const body = { title, priority: prioritySelect.value, recurrence: recurrenceSelect.value };
       if (assigneeSelect.value) body.assignee_id = assigneeSelect.value;
       if (dueInput.value) body.due_at = dueInput.value;
       await fetch(`/api/households/${HID}/tasks`, {
@@ -544,6 +595,59 @@
     }
 
     newHouseholdBtn.addEventListener("click", createHousehold);
+
+    settingsForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      status.textContent = "";
+      try {
+        const res = await fetch(`/api/households/${encodeURIComponent(HID)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: settingsName.value.trim(),
+            currency: settingsCurrency.value.trim(),
+            timezone: settingsTz.value,
+            week_start: settingsWeekStart.value,
+          }),
+        });
+        if (!res.ok) {
+          status.textContent = "Failed to save settings.";
+          status.className = "error";
+          return;
+        }
+        const data = await res.json();
+        const idx = HOUSEHOLDS.findIndex((h) => h.id === HID);
+        if (idx >= 0) HOUSEHOLDS[idx] = { ...HOUSEHOLDS[idx], ...data.household };
+        populateHouseholds();
+        status.textContent = "Settings saved.";
+        status.className = "muted";
+      } catch {
+        status.textContent = "Failed to save settings.";
+        status.className = "error";
+      }
+    });
+
+    function download(name, content, type) {
+      const blob = new Blob([content], { type });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    exportBtn.addEventListener("click", async () => {
+      const res = await fetch(`/api/households/${encodeURIComponent(HID)}?export&format=json`);
+      const data = await res.json();
+      download(`household-${HID}.json`, JSON.stringify(data, null, 2), "application/json");
+    });
+
+    exportCsvBtn.addEventListener("click", async () => {
+      const res = await fetch(`/api/households/${encodeURIComponent(HID)}?export&format=csv`);
+      const text = await res.text();
+      download(`tasks-${HID}.csv`, text, "text/csv");
+    });
 
     inviteForm.addEventListener("submit", async (e) => {
       e.preventDefault();

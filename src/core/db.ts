@@ -1,5 +1,5 @@
 export const TASK_COLUMNS =
-  "id, household_id, title, description, assignee_id, due_at, priority, status, completed_by, completed_at, created_at";
+  "id, household_id, title, description, assignee_id, due_at, priority, recurrence, status, completed_by, completed_at, created_at";
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS households (
@@ -43,7 +43,17 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT NOT NULL DEFAULT 'open',
   completed_by TEXT,
   completed_at TEXT,
+  recurrence TEXT,
   created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
 );
@@ -66,6 +76,15 @@ export async function ensureSchema(db: Db): Promise<void> {
     .filter((s) => s.length > 0);
   for (const stmt of statements) {
     await db.prepare(stmt).run();
+  }
+  // Migrations for existing databases: add columns introduced after v1.
+  const migrations = ["ALTER TABLE tasks ADD COLUMN recurrence TEXT"];
+  for (const m of migrations) {
+    try {
+      await db.prepare(m).run();
+    } catch {
+      // Column already exists; ignore.
+    }
   }
 }
 
