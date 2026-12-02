@@ -141,4 +141,48 @@ describe("handler (in-memory)", () => {
     const hs = await request("/api/households", member);
     expect((hs.body as any).households.length).toBe(2);
   });
+
+  test("household settings update and export", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const r = await request(`/api/households/${HID}`, owner, jsonInit("PATCH", { name: "Renamed", timezone: "Etc/GMT+5", week_start: "sunday" }));
+    expect(r.status).toBe(200);
+    expect((r.body as any).household.name).toBe("Renamed");
+    const list = await request("/api/households", owner);
+    const h = (list.body as any).households.find((x: any) => x.id === HID);
+    expect(h.week_start).toBe("sunday");
+    const ex = await request(`/api/households/${HID}?export&format=json`, owner);
+    expect(ex.status).toBe(200);
+    expect((ex.body as any).tasks).toBeDefined();
+    const csv = await request(`/api/households/${HID}?export&format=csv`, owner);
+    expect(csv.status).toBe(200);
+  });
+
+  test("recurring task generates next instance on completion", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const due = new Date(Date.now() + 86400000).toISOString();
+    const created = await request(`/api/households/${HID}/tasks`, owner, jsonInit("POST", { title: "Recur", due_at: due, recurrence: "weekly" }));
+    expect(created.status).toBe(201);
+    const id = (created.body as any)?.task?.id;
+    const patched = await request(`/api/households/${HID}/tasks/${id}`, owner, jsonInit("PATCH", { completed: true }));
+    expect(patched.status).toBe(200);
+    const list = await request(`/api/households/${HID}/tasks`, owner);
+    const tasks = (list.body as any).tasks;
+    expect(tasks.length).toBe(2);
+    const next = tasks.find((t: any) => t.id !== id);
+    expect(next.recurrence).toBe("weekly");
+  });
+
+  test("completing a recurring task twice does not duplicate", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const due = new Date(Date.now() + 86400000).toISOString();
+    const created = await request(`/api/households/${HID}/tasks`, owner, jsonInit("POST", { title: "Recur2", due_at: due, recurrence: "daily" }));
+    const id = (created.body as any)?.task?.id;
+    await request(`/api/households/${HID}/tasks/${id}`, owner, jsonInit("PATCH", { completed: true }));
+    await request(`/api/households/${HID}/tasks/${id}`, owner, jsonInit("PATCH", { completed: true }));
+    const list = await request(`/api/households/${HID}/tasks`, owner);
+    expect((list.body as any).tasks.length).toBe(2);
+  });
 });
