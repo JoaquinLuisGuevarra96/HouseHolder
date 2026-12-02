@@ -14,7 +14,7 @@ Scope: finish the Tasks slice (assignment, due dates, priority, filters, inline 
 
 ### Households / auth
 - Invites: create (owner), accept (email-bound, single-use, expiring), role changes, member removal; `GET /api/households`.
-- Bun dev server serves `src/web/index.html` at `/`; binds to `127.0.0.1`.
+- Bun dev server serves the UI at `/`; binds to `127.0.0.1`.
 - Sites preview deployed: `https://householder-kjkgic-preview.freebuff.site`; preview environment published; D1 `DB` attached.
 - Worker: `/api/health` is a GET-only `SELECT 1` probe; non-API requests fall through to `env.ASSETS`.
 - CI: `tests` job runs `DB_PATH=:memory: bun test`.
@@ -40,7 +40,7 @@ Scope: finish the Tasks slice (assignment, due dates, priority, filters, inline 
 
 - No real end-to-end authenticated run; two-account isolation on the live origin remains unverified.
 - The deployed preview predates the household switcher, inline editor, and the final review cleanup; redeploy before using it.
-- Two UI copies remain: `src/web/index.html` (Bun) and `public/index.html` (Worker).
+- Two UI copies remained at wrap-up (`src/web/index.html` for Bun, `public/index.html` for the Worker); collapsed to the single `public/index.html` source on 2026-12-02.
 - `due=today`/`due=week` use SQLite `date('now')` (UTC); household timezone is not applied.
 - `docs/design.md` still describes planned Vite+React/zod and some endpoints that differ from the skeleton (`PATCH .../members/:uid` vs `POST .../members/:uid/role`; `PATCH .../tasks/:id` with `completed` vs `POST .../tasks/:id/complete`). Reconcile the design artifact before the next slice.
 - No commit or push. All changes are uncommitted on the current branch.

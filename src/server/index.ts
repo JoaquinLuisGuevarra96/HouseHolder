@@ -9,7 +9,7 @@ const auth = makeAuth(process.env.FREEBUFF_CLIENT_ID ?? "", origin, process.env.
 const port = Number(new URL(origin).port || 3000);
 
 // Serve UI file (Bun-specific).
-const uiFile = new URL("../web/index.html", import.meta.url);
+const uiFile = new URL("../../public/index.html", import.meta.url);
 
 export async function handle(req: Request): Promise<Response> {
   // Auth routes are served by auth.handle; if it returns a response, use it.
