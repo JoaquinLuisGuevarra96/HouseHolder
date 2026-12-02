@@ -1,11 +1,10 @@
-<!-- Mirror of Freebuff doc artifact "HouseHolder — Design (v0.1, v1 scope)" (rev 2, v1-minimal model). -->
+<!-- Mirror of Freebuff doc artifact "HouseHolder — Design (v0.2, v1 = Tasks)" (rev 3, synced 2026-12-02). -->
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231b7-3cfd-71b2-96a4-b9f485c261d2 -->
-<!-- Reconciled 2026-12-02 (v0.2) with the implemented Tasks API. Artifact rev 2 predates this revision and still lists Budget/Inventory/Calendar as v1 scope; artifact sync is pending. -->
 
 # HouseHolder — Design (v0.2, v1 = Tasks)
 
-**Source:** `docs/requirements.md` (rev 4), `docs/traceability.md` (rev 2). **Phase:** Design (agile step 2). **Scope:** v1 = Tasks + households/members. Budget, Inventory, and Calendar are deferred to v1.1 (§9); notifications stay deferred (§10).
+**Source:** `docs/requirements.md` (rev 6), `docs/traceability.md` (rev 5). **Phase:** Design (agile step 2). **Scope:** v1 = Tasks + households/members. Budget, Inventory, and Calendar are deferred to v1.1 (§9); notifications stay deferred (§10).
 
 ---
 
@@ -20,7 +19,7 @@ Rationale:
 
 Rejected alternative: full v1 (all four modules). Revisit once Tasks has real household use and the FR-020+/FR-030+/FR-040+ designs have been exercised.
 
-Consequence: FR-001 (`POST /api/households`, household settings) is not in v1 as shipped — every user gets an auto-provisioned personal household. FR-011 (recurrence) and FR-015 (comments) remain deferred with their modules.
+Consequence: household settings (name/currency/timezone/week_start PATCH) are not in v1 as shipped — every user gets an auto-provisioned personal household, and can now create additional households (POST /api/households). FR-011 (recurrence) and FR-015 (comments) remain deferred with their modules.
 
 ---
 
@@ -63,7 +62,8 @@ Base `/api`. JSON in/out. Auth required except `/api/health`. Household context 
 
 **Households and membership**
 - `GET /api/households` — households the caller is an active member of, with the caller's `role`.
-- `POST /api/households/:hid/invites` — owner only. Body `{email?, role?}` (default `member`, 7-day expiry). Returns `201 {invite}` including the token `id` and `expires_at`.
+- `POST /api/households` — any signed-in user creates a household (becomes owner). Body `{name, currency?, timezone?, week_start?}`. Returns `201 {household}`. (Added 2026-12-02 with the members UI.)
+- `POST /api/households/:hid/invites` — owner only. Body `{email?, role?}` (default `member`, 7-day expiry). Returns `201 {invite}` including the token `id` and `expires_at`. If `RESEND_API_KEY` is configured and an email is given, an invite email with the accept link is sent (best-effort; the token link remains the fallback).
 - `POST /api/invites/:token/accept` — signed in, no membership needed. Single-use, email-bound when `email` is set (case-insensitive), `410 invite_expired` after expiry, `409 invite_used` / `409 already_member` where applicable. Creates or reactivates the membership and returns `{membership}`.
 - `GET /api/households/:hid/members` — any active member; lists `user_id, role, joined_at`.
 - `PATCH /api/households/:hid/members/:uid` — owner only. Body `{role}`; `owner` cannot be removed from the last owner (`409 last_owner`).
@@ -83,7 +83,7 @@ There is **no** `POST .../tasks/:id/complete` and no `POST /api/households` / `P
 
 - One route, `/`, served from `public/index.html` by both the Bun server and the Worker's `ASSETS` binding. No client-side router, no build step.
 - Signed out: "Sign in with Freebuff". Signed in: household switcher (persisted in `localStorage`), create form (title, assignee, due date, priority), filter bar (assignee, status, priority, due), task list with checkbox completion, and per-row inline editing of assignee, due date, and priority.
-- Members and invites are API-only in v1; there is no members/settings screen yet.
+- Members and invites now have a UI (Members & invites panel: list, invite by email/role, change role, remove) plus a "New household" button and invite-by-link accept (`?invite=TOKEN`). Household settings remain API-only.
 - All requests use `fetch` with same-origin credentials; the UI is not a security boundary — the server enforces roles.
 
 ## 7. Key flows

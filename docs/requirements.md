@@ -1,4 +1,4 @@
-<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Analysis (v0.1 draft)" (rev 3). -->
+<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Analysis (v0.1 draft)" (rev 6, synced 2026-12-02). -->
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231ab-e733-7f18-ad88-e2388a4f6eba -->
 

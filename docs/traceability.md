@@ -1,10 +1,10 @@
-<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.1)" (rev 3). -->
+<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.1)" (rev 5, synced 2026-12-02). -->
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231b1-8746-78b6-8498-b9683cd679a8 -->
 
 # HouseHolder — Requirements Traceability Matrix (v0.1)
 
-**Source:** `docs/requirements.md` (artifact rev 3). **Status:** Planned — test cases are sketches to be refined during Design/Development.
+**Source:** `docs/requirements.md` (artifact rev 6). **Status:** v1 = Tasks + households/members; Budget, Inventory, and Calendar deferred to v1.1 (2026-12-02).
 
 Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e tags in brackets).
 
@@ -30,7 +30,9 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | FR-014 | tasks.gamify | [unit] points calc (if kept) |
 | FR-015 | tasks.comments | [int] attach/comment CRUD |
 
-## Budget & expenses
+## Deferred to v1.1
+
+### Budget & expenses
 | Req | Module | Planned tests |
 |---|---|---|
 | FR-020 | expenses.crud | [unit] split calc; [e2e] record expense |
@@ -42,22 +44,19 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | FR-026 | budgets.limit | [int] threshold alerts |
 | FR-060 | expenses.crud | [int] receipt upload (proxied) + link to expense |
 
-## Inventory & shopping
+### Inventory & shopping
 | Req | Module | Planned tests |
 |---|---|---|
 | FR-030 | inventory.item | [unit] validation; [e2e] add item |
 | FR-031 | inventory.alerts | [int] low-stock/expiry triggers |
 | FR-032 | shopping.list | [e2e] add/check-off/from-low-stock |
-| FR-033 | inventory.scan | [e2e] barcode lookup (if kept) |
-| FR-034 | inventory.history | [int] price history (deferred) |
 
-## Calendar & reminders
+### Calendar & reminders
 | Req | Module | Planned tests |
 |---|---|---|
 | FR-040 | calendar.events | [e2e] create/view shared event |
 | FR-041 | reminders | [int] in-app delivery; [e2e] opt-in email |
 | FR-042 | calendar.recur | [unit] recurrence |
-| FR-043 | calendar.export | [int] ICS validity (if kept) |
 
 ## Deferred to v2 (not in v1 test plan)
 | Req | Module | Planned tests |
@@ -90,6 +89,30 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | NFR-009 | audit | [int] membership/role change logged |
 | NFR-010 | i18n | [unit] no hardcoded strings (if kept) |
 
+## Coverage by existing tests (v1)
+
+Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` (Worker/D1), `src/server/tasks.test.ts` (Bun dev server).
+
+| Req | Covering tests | Notes |
+|---|---|---|
+| FR-002 | parity (inviteScenario); worker (invites & roles) | invite expiry, accept, email binding, single-use, reactivation |
+| FR-003 | parity (roleScenario); worker (guest/member/owner) | role matrix, server-side enforcement, guest read-only |
+| FR-004 | worker (owner can change role and remove) | deactivation (active=0), row retained, access revoked |
+| FR-005 | worker (household switching) | personal + shared listed, separate tasks, no leakage |
+| FR-010 | parity (taskScenario, filterScenario); worker (task fields) | create/assign/due/priority, validation, delete |
+| FR-012 | parity (taskScenario); worker (task fields) | complete → status=done with completed_by/when; reopen |
+| FR-013 | parity (filterScenario); worker (task fields and filters) | assignee/status/priority/due filters |
+| NFR-001 | tasks.test.ts; worker; parity | unauth → 401, foreign-origin writes → 403, health |
+| NFR-002 | tasks.test.ts; worker; parity | cross-household 403, separate households, no task leakage |
+
+### Partial / not yet covered (v1)
+| Req | Status | Reason |
+|---|---|---|
+| FR-001 | Partial | create household endpoint + UI added (2026-12-02); settings endpoint still missing |
+| FR-006 | Not covered | household settings endpoint not implemented |
+| FR-011 | Not covered | recurrence deferred (not implemented) |
+| NFR-003–NFR-010 | Not covered | not measured/implemented (perf, a11y, export, audit, i18n) |
+
 ---
 
-**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). Deferred items (FR-014, FR-033, FR-034, FR-043, FR-050–052, FR-070–072, NFR-010) marked "if kept" and excluded from v1 test plan unless promoted.
+**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope: household & members + tasks (12 FR) + NFR-001/NFR-002, exercised by the suite above. Budget, Inventory, and Calendar (FR-020–026, FR-030–032, FR-040–042, FR-060) deferred to v1.1. FR-011, FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-070–072 deferred (v1.1 or v2). NFR-003–NFR-010 not yet covered.
