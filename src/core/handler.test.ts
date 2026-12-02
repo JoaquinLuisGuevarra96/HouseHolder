@@ -19,10 +19,10 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const t of ["invitations", "tasks", "memberships", "households"]) {
+  for (const t of ["budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"]) {
     await db.prepare(`DELETE FROM ${t}`).run();
   }
-  await db.prepare("DELETE FROM sqlite_sequence WHERE name = 'tasks'").run();
+  await db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('tasks','expenses','categories','budget_limits')").run();
 });
 
 function jsonInit(method: string, body: unknown): RequestInit {
@@ -184,5 +184,127 @@ describe("handler (in-memory)", () => {
     await request(`/api/households/${HID}/tasks/${id}`, owner, jsonInit("PATCH", { completed: true }));
     const list = await request(`/api/households/${HID}/tasks`, owner);
     expect((list.body as any).tasks.length).toBe(2);
+  });
+
+  test("budget: expenses, splits, balances, summary, audit", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    expect(cats.status).toBe(200);
+    const categoryId = (cats.body as any).categories[0].id;
+
+    const date = "2026-12-02";
+    const created = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date, category_id: categoryId }));
+    expect(created.status).toBe(201);
+    const expense = (created.body as any).expense;
+    expect(expense.splits.reduce((a: number, s: any) => a + s.amount_cents, 0)).toBe(1000);
+
+    const balances = await request(`/api/households/${HID}/balances`, owner);
+    expect((balances.body as any).balances.find((b: any) => b.user_id === "owner")).toMatchObject({
+      paid_cents: 1000,
+      owed_cents: 500,
+      net_cents: 500,
+    });
+
+    const summary = await request(`/api/households/${HID}/expenses/summary?month=2026-12`, owner);
+    expect(summary.status).toBe(200);
+    expect((summary.body as any).total_cents).toBe(1000);
+
+    const badAmounts = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 1000,
+      date,
+      split_method: "amount",
+      splits: [{ user_id: "owner", value: 400 }, { user_id: "member", value: 400 }],
+    }));
+    expect(badAmounts.status).toBe(400);
+
+    const badPercent = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 1000,
+      date,
+      split_method: "percent",
+      splits: [{ user_id: "owner", value: 60 }, { user_id: "member", value: 30 }],
+    }));
+    expect(badPercent.status).toBe(400);
+
+    const percent = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 1000,
+      date,
+      split_method: "percent",
+      splits: [{ user_id: "owner", value: 60 }, { user_id: "member", value: 40 }],
+    }));
+    expect(percent.status).toBe(201);
+    expect((percent.body as any).expense.splits.find((s: any) => s.user_id === "owner").amount_cents).toBe(600);
+
+    const audit = await db.prepare("SELECT action FROM audit_log WHERE household_id = ? ORDER BY id").bind(HID).all();
+    expect((audit.results as any[]).map((a) => a.action)).toEqual(["expense.create", "expense.create"]);
+
+    for (const id of [expense.id, (percent.body as any).expense.id]) {
+      const del = await request(`/api/households/${HID}/expenses/${id}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+      expect(del.status).toBe(204);
+    }
+    const afterAudit = await db.prepare("SELECT action FROM audit_log WHERE household_id = ? ORDER BY id").bind(HID).all();
+    expect((afterAudit.results as any[]).map((a) => a.action)).toEqual([
+      "expense.create",
+      "expense.create",
+      "expense.delete",
+      "expense.delete",
+    ]);
+
+    const list = await request(`/api/households/${HID}/expenses`, owner);
+    expect((list.body as any).expenses).toEqual([]);
+  });
+
+  test("budget limits raise an over-limit alert (FR-026)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories.find((c: any) => c.name === "Food").id;
+
+    const created = await request(`/api/households/${HID}/budgets`, owner, jsonInit("POST", { category_id: foodId, month: "2026-12", limit_cents: 500 }));
+    expect(created.status).toBe(201);
+    const budgetId = (created.body as any).budget.id;
+    expect((created.body as any).budget).toMatchObject({ category: "Food", spent_cents: 0, remaining_cents: 500, over: false });
+
+    const duplicate = await request(`/api/households/${HID}/budgets`, owner, jsonInit("POST", { category_id: foodId, month: "2026-12", limit_cents: 900 }));
+    expect(duplicate.status).toBe(409);
+    const badMonth = await request(`/api/households/${HID}/budgets`, owner, jsonInit("POST", { category_id: foodId, month: "2026-13", limit_cents: 100 }));
+    expect(badMonth.status).toBe(400);
+    const memberWrite = await request(`/api/households/${HID}/budgets`, member, jsonInit("POST", { category_id: foodId, month: "2026-12", limit_cents: 100 }));
+    expect(memberWrite.status).toBe(403);
+
+    await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 600, date: "2026-12-03", category_id: foodId }));
+
+    const over = await request(`/api/households/${HID}/budgets?month=2026-12`, owner);
+    expect(over.status).toBe(200);
+    expect((over.body as any).budgets[0]).toMatchObject({
+      category: "Food",
+      limit_cents: 500,
+      spent_cents: 600,
+      remaining_cents: -100,
+      over: true,
+    });
+    expect((over.body as any).alerts).toHaveLength(1);
+
+    const emptyMonth = await request(`/api/households/${HID}/budgets?month=2026-11`, owner);
+    expect((emptyMonth.body as any).budgets).toEqual([]);
+    expect((emptyMonth.body as any).alerts).toEqual([]);
+
+    const patched = await request(`/api/households/${HID}/budgets/${budgetId}`, owner, jsonInit("PATCH", { limit_cents: 700 }));
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).budget).toMatchObject({ spent_cents: 600, remaining_cents: 100, over: false });
+    const badLimit = await request(`/api/households/${HID}/budgets/${budgetId}`, owner, jsonInit("PATCH", { limit_cents: 0 }));
+    expect(badLimit.status).toBe(400);
+
+    const del = await request(`/api/households/${HID}/budgets/${budgetId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(del.status).toBe(204);
+    const delAgain = await request(`/api/households/${HID}/budgets/${budgetId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(delAgain.status).toBe(404);
+    const after = await request(`/api/households/${HID}/budgets?month=2026-12`, owner);
+    expect((after.body as any).budgets).toEqual([]);
   });
 });
