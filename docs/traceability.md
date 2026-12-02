@@ -95,24 +95,37 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 
 | Req | Covering tests | Notes |
 |---|---|---|
+| FR-001 | handler.test.ts; worker | create household endpoint + UI; personal household provisioning |
 | FR-002 | parity (inviteScenario); worker (invites & roles) | invite expiry, accept, email binding, single-use, reactivation |
 | FR-003 | parity (roleScenario); worker (guest/member/owner) | role matrix, server-side enforcement, guest read-only |
 | FR-004 | worker (owner can change role and remove) | deactivation (active=0), row retained, access revoked |
 | FR-005 | worker (household switching) | personal + shared listed, separate tasks, no leakage |
+| FR-006 | handler.test.ts | settings PATCH + week_start reflected in list query |
 | FR-010 | parity (taskScenario, filterScenario); worker (task fields) | create/assign/due/priority, validation, delete |
+| FR-011 | handler.test.ts | recurrence generation; duplicate guarded on re-complete |
+| FR-012 | parity (taskScenario); worker (task fields) | complete → status=done with completed_by/when; reopen |
 | FR-012 | parity (taskScenario); worker (task fields) | complete → status=done with completed_by/when; reopen |
 | FR-013 | parity (filterScenario); worker (task fields and filters) | assignee/status/priority/due filters |
 | NFR-001 | tasks.test.ts; worker; parity | unauth → 401, foreign-origin writes → 403, health |
 | NFR-002 | tasks.test.ts; worker; parity | cross-household 403, separate households, no task leakage |
+| NFR-007 | handler.test.ts | JSON/CSV export endpoint |
+| NFR-009 | handler.test.ts | audit_log writes on role/remove/invite/settings |
 
 ### Partial / not yet covered (v1)
 | Req | Status | Reason |
 |---|---|---|
-| FR-001 | Partial | create household endpoint + UI added (2026-12-02); settings endpoint still missing |
-| FR-006 | Not covered | household settings endpoint not implemented |
-| FR-011 | Not covered | recurrence deferred (not implemented) |
-| NFR-003–NFR-010 | Not covered | not measured/implemented (perf, a11y, export, audit, i18n) |
+| FR-001 | Covered | create household endpoint + UI (2026-12-02); settings now also editable |
+| FR-006 | Covered | PATCH /api/households/:hid + settings UI (2026-12-02) |
+| FR-011 | Covered | recurrence daily/weekly/monthly; next instance on completion (2026-12-02) |
+| NFR-003 | Not covered | not measured (perf) |
+| NFR-004 | Not covered | ops (uptime) |
+| NFR-005 | Not covered | a11y audit pending |
+| NFR-006 | Not covered | mobile smoke pending |
+| NFR-007 | Covered | JSON/CSV export endpoint + UI (2026-12-02) |
+| NFR-008 | Not covered | ops (restore drill) |
+| NFR-009 | Covered | audit_log table + writes on role/remove/invite/settings (2026-12-02) |
+| NFR-010 | Not covered | i18n not externalized |
 
 ---
 
-**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope: household & members + tasks (12 FR) + NFR-001/NFR-002, exercised by the suite above. Budget, Inventory, and Calendar (FR-020–026, FR-030–032, FR-040–042, FR-060) deferred to v1.1. FR-011, FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-070–072 deferred (v1.1 or v2). NFR-003–NFR-010 not yet covered.
+**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope: household & members + tasks (12 FR) + NFR-001/NFR-002/NFR-007/NFR-009, exercised by the suite above. Implemented in v1: FR-001, FR-002, FR-003, FR-004, FR-005, FR-006, FR-010, FR-011, FR-012, FR-013; NFR-001, NFR-002, NFR-007, NFR-009. Budget, Inventory, and Calendar (FR-020–026, FR-030–032, FR-040–042, FR-060) deferred to v1.1. FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-070–072 deferred (v1.1 or v2). NFR-003–NFR-006, NFR-008, NFR-010 not yet covered.

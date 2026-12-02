@@ -19,7 +19,7 @@ Rationale:
 
 Rejected alternative: full v1 (all four modules). Revisit once Tasks has real household use and the FR-020+/FR-030+/FR-040+ designs have been exercised.
 
-Consequence: household settings (name/currency/timezone/week_start PATCH) are not in v1 as shipped — every user gets an auto-provisioned personal household, and can now create additional households (POST /api/households). FR-011 (recurrence) and FR-015 (comments) remain deferred with their modules.
+Consequence: household settings are now editable (PATCH /api/households/:hid for name/currency/timezone/week_start), recurring tasks are supported (daily/weekly/monthly, next instance generated on completion), data export (JSON/CSV) and an audit log (membership/role/invite/settings changes) are available. FR-015 (comments) remains deferred. Household creation (POST /api/households) ships alongside the auto-provisioned personal household.
 
 ---
 
@@ -39,16 +39,17 @@ Consequence: household settings (name/currency/timezone/week_start PATCH) are no
 - `Household` (id TEXT — `personal-<sub>` for auto-provisioned households, name, currency, timezone, week_start, created_by, created_at).
 - `Membership` (household_id, user_id, role `owner|member|guest`, joined_at, active). Primary key `(household_id, user_id)`; removal sets `active = 0` so the row and its history are retained.
 - `Invitation` (id TEXT globally unique token, household_id, email nullable, role, invited_by, created_at, expires_at, accepted_by, accepted_at).
-- `Task` (id INTEGER autoincrement, household_id, title, description, assignee_id, due_at, priority `low|medium|high`, status `open|done`, completed_by, completed_at, created_by, created_at).
+- `Task` (id INTEGER autoincrement, household_id, title, description, assignee_id, due_at, priority `low|medium|high`, recurrence `daily|weekly|monthly|null`, status `open|done`, completed_by, completed_at, created_by, created_at). Completing a recurring task generates the next instance with an advanced due date.
+- `AuditLog` (id INTEGER autoincrement, household_id, actor_id, action, target, created_at) recording membership/role/invite/settings changes.
 
-`User` is derived from auth (`sub`, `email`); not stored. There is no household-creation endpoint: the first `/api/me` for a user with no memberships provisions `personal-<sub>` and an owner membership via `ensureDefaultHousehold`.
+`User` is derived from auth (`sub`, `email`); not stored. The first `/api/me` for a user with no memberships provisions `personal-<sub>` and an owner membership via `ensureDefaultHousehold`; additional households can be created via `POST /api/households`.
 
-Not modelled in v1: recurrence (`recurrence_rule`), reminders (`remind_at`), comments, balances, expenses, inventory, shopping list, calendar events.
+Not modelled in v1: reminders (`remind_at`), comments, balances, expenses, inventory, shopping list, calendar events.
 
 ## 4. Data store
 
 - SQLite in both environments. `ensureSchema` runs `CREATE TABLE IF NOT EXISTS` for the four tables, split on `;`, at startup (Bun) or on the first request per isolate (Worker, memoised).
-- No migrations framework, no soft deletes for tasks (hard `DELETE` scoped by `household_id`), no audit table.
+- Migrations are applied opportunistically in `ensureSchema` (CREATE TABLE IF NOT EXISTS plus ALTER TABLE ADD COLUMN for `tasks.recurrence`); removal of memberships is soft (`active = 0`), tasks are hard-deleted scoped by `household_id`. An `audit_log` table records membership/role/invite/settings changes.
 - Date handling: `due_at` is an ISO-ish string validated with `Date.parse`; relative filters use SQLite `date('now')`/`datetime('now')`, i.e. **UTC**. Household timezone is stored but not applied.
 - `Cache-Control: private, no-store` on personalized responses.
 
@@ -61,8 +62,10 @@ Base `/api`. JSON in/out. Auth required except `/api/health`. Household context 
 - `GET /api/me` — user (`sub`, `email`, …) plus `memberships`; provisions the personal household on first call.
 
 **Households and membership**
-- `GET /api/households` — households the caller is an active member of, with the caller's `role`.
-- `POST /api/households` — any signed-in user creates a household (becomes owner). Body `{name, currency?, timezone?, week_start?}`. Returns `201 {household}`. (Added 2026-12-02 with the members UI.)
+- `GET /api/households` — households the caller is an active member of, with the caller's `role` (including `currency`, `timezone`, `week_start`).
+- `POST /api/households` — any signed-in user creates a household (becomes owner). Body `{name, currency?, timezone?, week_start?}`. Returns `201 {household}`.
+- `PATCH /api/households/:hid` — owner only. Partial update of `name`, `currency`, `timezone`, `week_start`; returns `{household}`. Audited.
+- `GET /api/households/:hid?export&format=json|csv` — any active member; exports household, members, and tasks (JSON) or tasks (CSV).
 - `POST /api/households/:hid/invites` — owner only. Body `{email?, role?}` (default `member`, 7-day expiry). Returns `201 {invite}` including the token `id` and `expires_at`. If `RESEND_API_KEY` is configured and an email is given, an invite email with the accept link is sent (best-effort; the token link remains the fallback).
 - `POST /api/invites/:token/accept` — signed in, no membership needed. Single-use, email-bound when `email` is set (case-insensitive), `410 invite_expired` after expiry, `409 invite_used` / `409 already_member` where applicable. Creates or reactivates the membership and returns `{membership}`.
 - `GET /api/households/:hid/members` — any active member; lists `user_id, role, joined_at`.
@@ -71,11 +74,11 @@ Base `/api`. JSON in/out. Auth required except `/api/health`. Household context 
 
 **Tasks**
 - `GET /api/households/:hid/tasks` — any active member. Query filters, combinable: `assignee=<user id>|unassigned`, `status=open|done`, `priority=low|medium|high`, `due=overdue|today|week` (week = today through day 6, UTC).
-- `POST /api/households/:hid/tasks` — any member except guest. Body `{title, description?, assignee_id?, due_at?, priority?}`. `title` required; `priority` defaults `medium`; `assignee_id` must be an active member of the household (`400` otherwise); `due_at` must parse (`400` otherwise). Returns `201 {task}`.
-- `PATCH /api/households/:hid/tasks/:id` — any member except guest. Partial update over `title`, `description`, `assignee_id`, `due_at`, `priority`, `completed`. `null` clears `description`, `assignee_id`, or `due_at`; `completed: true` sets `status = 'done'` with `completed_by`/`completed_at`, `completed: false` reopens it and clears them. An empty update is `400`. Returns `{task}`.
+- `POST /api/households/:hid/tasks` — any member except guest. Body `{title, description?, assignee_id?, due_at?, priority?, recurrence?}` (`recurrence` is `daily|weekly|monthly|none`, default none). `title` required; `priority` defaults `medium`; `assignee_id` must be an active member of the household (`400` otherwise); `due_at` must parse (`400` otherwise). Returns `201 {task}`.
+- `PATCH /api/households/:hid/tasks/:id` — any member except guest. Partial update over `title`, `description`, `assignee_id`, `due_at`, `priority`, `recurrence`, `completed`. `null`/`none` clears recurrence; `completed: true` sets `status = 'done'` with `completed_by`/`completed_at` and, for recurring tasks, generates the next instance (guarded against duplicate generation if re-completed). Returns `{task}`.
 - `DELETE /api/households/:hid/tasks/:id` — any member except guest; hard delete; `204`.
 
-There is **no** `POST .../tasks/:id/complete` and no `POST /api/households` / `PATCH /api/households/:hid` in v1; completion is `PATCH` with `completed`.
+There is **no** `POST .../tasks/:id/complete`; completion is `PATCH` with `completed`.
 
 **Errors:** `{error: {code, message}}` with HTTP status. Codes in use: `unauthorized` (401), `forbidden` (403), `not_found` (404), `validation` (400), `conflict` plus `invite_used` / `already_member` / `last_owner` / `cannot_remove_self` (409), `invite_expired` (410).
 
@@ -83,7 +86,9 @@ There is **no** `POST .../tasks/:id/complete` and no `POST /api/households` / `P
 
 - One route, `/`, served from `public/index.html` by both the Bun server and the Worker's `ASSETS` binding. No client-side router, no build step.
 - Signed out: "Sign in with Freebuff". Signed in: household switcher (persisted in `localStorage`), create form (title, assignee, due date, priority), filter bar (assignee, status, priority, due), task list with checkbox completion, and per-row inline editing of assignee, due date, and priority.
-- Members and invites now have a UI (Members & invites panel: list, invite by email/role, change role, remove) plus a "New household" button and invite-by-link accept (`?invite=TOKEN`). Household settings remain API-only.
+- Members and invites have a UI (Members & invites panel: list, invite by email/role, change role, remove) plus a "New household" button and invite-by-link accept (`?invite=TOKEN`).
+- Household settings have a UI (settings panel: name, currency, timezone, week start) with Save and JSON/CSV export buttons.
+- Task create/edit forms include a recurrence selector (none/daily/weekly/monthly).
 - All requests use `fetch` with same-origin credentials; the UI is not a security boundary — the server enforces roles.
 
 ## 7. Key flows
@@ -104,13 +109,13 @@ There is **no** `POST .../tasks/:id/complete` and no `POST /api/households` / `P
 
 ## 9. Deferred modules (v1.1)
 
-Designs retained from v0.1; none of this is implemented. Entity sketches: `Expense` (amount_cents, currency, category enum, date, payer_id, split_method, splits_json, receipt_r2_key), `InventoryItem`, `ShoppingListItem`, `CalendarEvent`; plus recurrence columns on tasks. Sketched endpoints: `/expenses`, `/balances`, `/inventory`, `/shopping-list`, `/events`, and receipt upload via R2. Each needs its own schema addition, validation, UI, and tests.
+Designs retained from v0.1; none of this is implemented. Entity sketches: `Expense` (amount_cents, currency, category enum, date, payer_id, split_method, splits_json, receipt_r2_key), `InventoryItem`, `ShoppingListItem`, `CalendarEvent`. Sketched endpoints: `/expenses`, `/balances`, `/inventory`, `/shopping-list`, `/events`, and receipt upload via R2. Each needs its own schema addition, validation, UI, and tests. (Recurrence is now implemented on `Task`.)
 
 ## 10. Open design decisions
 
-1. **Timezone:** due filters use UTC (`date('now')`); household `timezone` is stored but unused. Apply it before relying on "today"/"overdue" in another zone.
-2. **Recurrence:** FR-011 stays deferred with `recurrence_rule`; bounded-horizon generation is still the intended approach.
-3. **Members/invites UI:** API-only in v1; a settings screen is needed before invites are usable without curl.
+1. **Timezone:** due filters are now timezone-aware via `tzDayStartUtc` (Etc/GMT fixed-offset, `Intl`-based); household `timezone` is editable in settings.
+2. **Recurrence:** implemented as `daily|weekly|monthly`; next instance generated on completion (guarded against duplicates).
+3. **Members/invites UI:** shipped (panel + invite-by-link).
 4. **Notifications:** deferred to v2 (FR-070–072).
 5. **Offline:** none; graceful error states only.
 
