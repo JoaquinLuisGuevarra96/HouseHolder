@@ -330,3 +330,96 @@ describe("worker task fields and filters", () => {
     expect(await titles(await list("?due=week"))).toEqual(["six days"]);
   });
 });
+
+
+describe("worker household creation", () => {
+  test("POST /api/households returns 401 when signed out", async () => {
+    const res = await wfetch("/api/households", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({ name: "x" }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  test("POST /api/households rejects missing name with 400", async () => {
+    const user: TestUser = { sub: "hc-user" };
+    const res = await api("/api/households", user, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({}),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  test("POST /api/households creates a household owned by the caller", async () => {
+    const user: TestUser = { sub: "hc-owner" };
+    const res = await api("/api/households", user, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({ name: "Shared Home", timezone: "Etc/GMT+5" }),
+    });
+    expect(res.status).toBe(201);
+    const { household } = (await res.json()) as any;
+    expect(household.name).toBe("Shared Home");
+    expect(household.timezone).toBe("Etc/GMT+5");
+
+    const listRes = await api("/api/households", user);
+    const list = (await listRes.json()) as any;
+    expect(list.households.some((h: any) => h.id === household.id && h.role === "owner")).toBe(true);
+  });
+
+  test("a created household is isolated from another user", async () => {
+    const u1: TestUser = { sub: "hc-a" };
+    const u2: TestUser = { sub: "hc-b" };
+    const res = await api("/api/households", u1, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({ name: "A's house" }),
+    });
+    const { household } = (await res.json()) as any;
+    const listRes = await api("/api/households", u2);
+    const list = (await listRes.json()) as any;
+    expect(list.households.some((h: any) => h.id === household.id)).toBe(false);
+  });
+});
+
+describe("worker timezone-aware due filters", () => {
+  const owner: TestUser = { sub: "tz-owner" };
+  let hid: string;
+
+  beforeEach(async () => {
+    hid = await ensureDefaultHousehold(env.DB, owner.sub);
+    // set a non-UTC timezone on the household
+    await env.DB.prepare("UPDATE households SET timezone = ? WHERE id = ?").bind("Etc/GMT+5", hid).run();
+    for (const t of ["tasks"]) await env.DB.prepare("DELETE FROM tasks").run();
+  });
+
+  function isoNow(offsetMs = 0): string {
+    return new Date(Date.now() + offsetMs).toISOString().slice(0, 19).replace("T", " ");
+  }
+
+  test("a task due now is included in due=today for a non-UTC household", async () => {
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "now-task", due_at: isoNow() }));
+    const res = await api(`/api/households/${hid}/tasks?due=today`, owner);
+    expect(res.status).toBe(200);
+    const { tasks } = (await res.json()) as any;
+    expect(tasks.some((t: any) => t.title === "now-task")).toBe(true);
+  });
+
+  test("a task due 10 days out is excluded from due=week", async () => {
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "far-task", due_at: isoNow(10 * 86400000) }));
+    const res = await api(`/api/households/${hid}/tasks?due=week`, owner);
+    expect(res.status).toBe(200);
+    const { tasks } = (await res.json()) as any;
+    expect(tasks.some((t: any) => t.title === "far-task")).toBe(false);
+  });
+
+  test("a task due 2 days ago (open) appears in due=overdue", async () => {
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "old-task", due_at: isoNow(-2 * 86400000) }));
+    const res = await api(`/api/households/${hid}/tasks?due=overdue`, owner);
+    expect(res.status).toBe(200);
+    const { tasks } = (await res.json()) as any;
+    expect(tasks.some((t: any) => t.title === "old-task")).toBe(true);
+  });
+});

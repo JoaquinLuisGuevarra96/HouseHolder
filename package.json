@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "bun run src/server/index.ts",
     "start": "bun run src/server/index.ts",
-    "test": "DB_PATH=:memory: bun test",
+    "test": "bun test src/core/handler.test.ts src/server/tasks.test.ts",
+    "test:ci": "DB_PATH=:memory: bun test",
+    "test:parity": "DB_PATH=:memory: bun test src/core/parity.test.ts",
     "dev:worker": "wrangler dev",
     "deploy:worker": "wrangler deploy"
   },

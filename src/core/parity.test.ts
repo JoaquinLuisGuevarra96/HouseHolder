@@ -83,7 +83,7 @@ function normalize(value: unknown): unknown {
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-      if (key === "id" && typeof val === "string" && UUID.test(val)) out[key] = "<token>";
+      if (key === "id" && typeof val === "string" && (UUID.test(val) || /^household-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val))) out[key] = "<token>";
       else if (key.endsWith("_at") && val !== null) out[key] = "<time>";
       else out[key] = normalize(val);
     }
@@ -220,5 +220,21 @@ describe("Bun/Worker DB adapter parity", () => {
       due_at: dates.yesterday,
       priority: "high",
     });
+  });
+});
+
+
+describe("Bun/Worker DB adapter parity (households)", () => {
+  test("create household parity", async () => {
+    const run = async (db: Db) => {
+      const user = { sub: "hc-parity" };
+      const created = await request(db, "/api/households", user, jsonInit("POST", { name: "Parity House", timezone: "Etc/GMT+5" }));
+      const list = await request(db, "/api/households", user);
+      return [created, list];
+    };
+    const [bunResults, d1Results] = await Promise.all([run(bunDb), run(d1Db)]);
+    expect(normalize(d1Results)).toEqual(normalize(bunResults));
+    expect(bunResults[0].status).toBe(201);
+    expect((bunResults[1].body as any).households.length).toBeGreaterThanOrEqual(1);
   });
 });
