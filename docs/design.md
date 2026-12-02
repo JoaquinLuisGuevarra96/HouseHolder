@@ -1,92 +1,119 @@
 <!-- Mirror of Freebuff doc artifact "HouseHolder — Design (v0.1, v1 scope)" (rev 2, v1-minimal model). -->
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231b7-3cfd-71b2-96a4-b9f485c261d2 -->
+<!-- Reconciled 2026-12-02 (v0.2) with the implemented Tasks API. Artifact rev 2 predates this revision and still lists Budget/Inventory/Calendar as v1 scope; artifact sync is pending. -->
 
-# HouseHolder — Design (v0.1, v1 scope, v1-minimal model)
+# HouseHolder — Design (v0.2, v1 = Tasks)
 
-**Source:** `docs/requirements.md` (rev 4), `docs/traceability.md` (rev 2). **Phase:** Design (agile step 2). **Scope:** v1 = Tasks, Budget, Inventory, Calendar + household/members. Notifications deferred (see §8).
+**Source:** `docs/requirements.md` (rev 4), `docs/traceability.md` (rev 2). **Phase:** Design (agile step 2). **Scope:** v1 = Tasks + households/members. Budget, Inventory, and Calendar are deferred to v1.1 (§9); notifications stay deferred (§10).
 
 ---
 
-## 1. Architecture overview
+## 1. v1 scope decision (2026-12-02)
 
-- **Pattern:** Single-page web app (responsive) + stateless API on Freebuff Sites (Cloudflare Workers).
-- **Stack:** TypeScript; frontend (Vite + React) served as static assets; backend Hono (Workers fetch handler); D1 (SQLite) for relational data; R2 for receipt files; @freebuff/auth for OIDC sign-in.
-- **Isolation:** All data scoped by `household_id`; server-side enforcement of membership/role. Auth user id (`sub`) → membership lookup.
-- **Realtime:** Not in v1 (polling/SWR). Deferred to v2.
-- **Hosting-agnostic note:** API contract stays REST/JSON so a different host works; only bindings (D1/R2/auth) are platform-specific.
+**v1 ships Tasks only** — tasks with assignment, due dates, priority, filtering, and completion, plus households, invites, roles, and the household switcher.
 
-## 2. Domain model (entities — v1-minimal: 7)
+Rationale:
+- The Tasks slice is the only vertical slice that exists: schema, API, UI, and tests, verified end-to-end against live D1 with a real sign-in.
+- Budget, Inventory, and Calendar are each a full module (schema, endpoints, UI, tests) of roughly the same size as Tasks. Keeping them in v1 would delay a usable release and multiply unverified surface area.
+- A coherent, tested v1 is worth more than a broad, untested one; the deferred modules are already specified, so they can ship in v1.1 without further requirements work.
 
-Core:
-- `Household` (id, name, currency, timezone, week_start, created_by, created_at).
-- `Membership` (household_id, user_id, role: owner/member/guest, joined_at, active).
+Rejected alternative: full v1 (all four modules). Revisit once Tasks has real household use and the FR-020+/FR-030+/FR-040+ designs have been exercised.
 
-Modules:
-- `Task` (id, household_id, title, description, assignee_id?, due_at?, priority, recurrence_rule?, remind_at?, status, completed_by?, completed_at, created_by, created_at).
-- `Expense` (id, household_id, amount_cents, currency, category (enum), date, payer_id, split_method, splits_json (nullable), receipt_r2_key (nullable), created_by, created_at).
-- `InventoryItem` (id, household_id, name, quantity, unit, location, expiry_date?, created_at).
-- `ShoppingListItem` (id, household_id, name, quantity?, unit?, checked, added_by, created_at).
-- `CalendarEvent` (id, household_id, title, description, start_at, end_at, all_day, remind_at?, created_by, created_at).
+Consequence: FR-001 (`POST /api/households`, household settings) is not in v1 as shipped — every user gets an auto-provisioned personal household. FR-011 (recurrence) and FR-015 (comments) remain deferred with their modules.
 
-`User` is derived from auth (`sub`); not stored. Recurring task instances generated eagerly on create (bounded horizon, e.g. 12) rather than lazily.
+---
 
-Dropped from v1 (deferred): `TaskComment`, `Budget`, `Settlement`, `Category` (table), `Reminder`, `Document`, `Notification`. Receipts are a field on `Expense`; reminders are `remind_at` columns; balances are computed, not stored.
+## 2. Architecture overview (as implemented)
 
-## 3. Data store (D1 schema sketch)
+- **Pattern:** One HTML page + stateless JSON API. The same page and the same request handler serve the local Bun development server and the deployed Cloudflare Worker.
+- **Stack:** TypeScript. UI is a single static `public/index.html` (vanilla HTML/CSS/JS, no framework, no build step). API logic lives in `src/core/handler.ts`, mounted by:
+  - `src/worker/index.ts` on Cloudflare Workers with D1 (`env.DB`) and static assets (`env.ASSETS`);
+  - `src/server/index.ts` on Bun with SQLite (`bun:sqlite`) for local development and tests.
+- **Persistence:** D1 (SQLite) via a small `Db` interface (`prepare`/`bind`/`first`/`all`/`run`) so both runtimes share every query.
+- **Auth:** `@freebuff/auth` OIDC (PKCE) with an httpOnly session cookie; `FREEBUFF_CLIENT_ID`, `FREEBUFF_ISSUER`, and `APP_ORIGIN` come from the environment. Without a client ID all protected routes return 401.
+- **Isolation:** every module query is scoped by `household_id` plus a membership check on the signed-in `sub`; the client never supplies a user id for authorization.
+- **Not used in v1:** Hono, zod, Vite, React, React Query, R2. Validation is hand-written at the handler boundary; the UI is server-rendered-free static HTML with `fetch`.
 
-- Tables above as SQLite tables; integer autoincrement primary keys (UUIDs deferred).
-- Indexes: `(household_id, ...)` on all module tables; `(user_id)` on membership.
-- No soft deletes in v1; hard delete with cascading where safe. Audit (NFR-009) deferred.
-- Migrations run via controlled server code on deploy.
+## 3. Domain model (implemented: 4 tables)
 
-## 4. API design (REST, JSON)
+- `Household` (id TEXT — `personal-<sub>` for auto-provisioned households, name, currency, timezone, week_start, created_by, created_at).
+- `Membership` (household_id, user_id, role `owner|member|guest`, joined_at, active). Primary key `(household_id, user_id)`; removal sets `active = 0` so the row and its history are retained.
+- `Invitation` (id TEXT globally unique token, household_id, email nullable, role, invited_by, created_at, expires_at, accepted_by, accepted_at).
+- `Task` (id INTEGER autoincrement, household_id, title, description, assignee_id, due_at, priority `low|medium|high`, status `open|done`, completed_by, completed_at, created_by, created_at).
 
-Base: `/api`. Auth required except `/api/health`. Household context via path `/api/households/:hid/...`.
+`User` is derived from auth (`sub`, `email`); not stored. There is no household-creation endpoint: the first `/api/me` for a user with no memberships provisions `personal-<sub>` and an owner membership via `ensureDefaultHousehold`.
 
-- Auth: `GET /api/me` (user + memberships).
-- Households: `POST /api/households`, `GET /api/households`, `PATCH /api/households/:hid`, `POST /api/households/:hid/invites`, `POST /api/households/:hid/members/:uid/role`.
-- Tasks: `GET/POST /api/households/:hid/tasks`, `PATCH/DELETE .../tasks/:id`, `POST .../tasks/:id/complete`.
-- Expenses: `GET/POST .../expenses`, `PATCH/DELETE .../expenses/:id`, `GET .../balances`, `GET/POST .../budgets` (deferred → removed), categories are an enum.
-- Inventory: `GET/POST .../inventory`, `PATCH/DELETE .../inventory/:id`, `GET/POST .../shopping-list`, `PATCH .../shopping-list/:id`.
-- Calendar: `GET/POST .../events`, `PATCH/DELETE .../events/:id`.
+Not modelled in v1: recurrence (`recurrence_rule`), reminders (`remind_at`), comments, balances, expenses, inventory, shopping list, calendar events.
 
-Errors: standard `{error: {code, message}}` with HTTP status. Validation at boundary (zod).
+## 4. Data store
 
-Removed endpoints (deferred): task comments, budgets/goals, settlements, categories CRUD, documents/receipts CRUD (receipt is a field), reminders, notifications.
+- SQLite in both environments. `ensureSchema` runs `CREATE TABLE IF NOT EXISTS` for the four tables, split on `;`, at startup (Bun) or on the first request per isolate (Worker, memoised).
+- No migrations framework, no soft deletes for tasks (hard `DELETE` scoped by `household_id`), no audit table.
+- Date handling: `due_at` is an ISO-ish string validated with `Date.parse`; relative filters use SQLite `date('now')`/`datetime('now')`, i.e. **UTC**. Household timezone is stored but not applied.
+- `Cache-Control: private, no-store` on personalized responses.
 
-## 5. Frontend structure (pages)
+## 5. API design (as implemented)
 
-- `/` landing (if unauth) / redirect to app.
-- `/app` shell with household switcher.
-- Routes: `/app/tasks`, `/app/budget`, `/app/inventory`, `/app/calendar`, `/app/settings`.
-- Shared components: HouseholdSwitcher, MemberAvatar, Modal, EmptyState, Toast.
-- State: React Query (server state) + small local state; no global store beyond auth context.
-- Mobile-first responsive; bottom nav on small screens.
+Base `/api`. JSON in/out. Auth required except `/api/health`. Household context in the path. Write methods (`POST`, `PATCH`, `DELETE`) also require a same-origin `Origin`.
 
-## 6. Key flows
+**System and session**
+- `GET /api/health` — no auth; runs `SELECT 1` against the database, returns `{ok: true}`.
+- `GET /api/me` — user (`sub`, `email`, …) plus `memberships`; provisions the personal household on first call.
 
-- Sign-in: @freebuff/auth OIDC → callback → session cookie → `/api/me`.
-- Create household → becomes owner → redirect to tasks.
-- Invite: owner generates link → invitee accepts → membership created.
-- Expense with split: form → validate → create expense with `splits_json` in one transaction → update balances (computed).
-- Recurring task: rule stored; bounded instances generated on create.
+**Households and membership**
+- `GET /api/households` — households the caller is an active member of, with the caller's `role`.
+- `POST /api/households/:hid/invites` — owner only. Body `{email?, role?}` (default `member`, 7-day expiry). Returns `201 {invite}` including the token `id` and `expires_at`.
+- `POST /api/invites/:token/accept` — signed in, no membership needed. Single-use, email-bound when `email` is set (case-insensitive), `410 invite_expired` after expiry, `409 invite_used` / `409 already_member` where applicable. Creates or reactivates the membership and returns `{membership}`.
+- `GET /api/households/:hid/members` — any active member; lists `user_id, role, joined_at`.
+- `PATCH /api/households/:hid/members/:uid` — owner only. Body `{role}`; `owner` cannot be removed from the last owner (`409 last_owner`).
+- `DELETE /api/households/:hid/members/:uid` — owner only; `204`; deactivates the membership (`active = 0`). Owners cannot remove themselves (`409 cannot_remove_self`).
 
-## 7. Security & privacy (NFR)
+**Tasks**
+- `GET /api/households/:hid/tasks` — any active member. Query filters, combinable: `assignee=<user id>|unassigned`, `status=open|done`, `priority=low|medium|high`, `due=overdue|today|week` (week = today through day 6, UTC).
+- `POST /api/households/:hid/tasks` — any member except guest. Body `{title, description?, assignee_id?, due_at?, priority?}`. `title` required; `priority` defaults `medium`; `assignee_id` must be an active member of the household (`400` otherwise); `due_at` must parse (`400` otherwise). Returns `201 {task}`.
+- `PATCH /api/households/:hid/tasks/:id` — any member except guest. Partial update over `title`, `description`, `assignee_id`, `due_at`, `priority`, `completed`. `null` clears `description`, `assignee_id`, or `due_at`; `completed: true` sets `status = 'done'` with `completed_by`/`completed_at`, `completed: false` reopens it and clears them. An empty update is `400`. Returns `{task}`.
+- `DELETE /api/households/:hid/tasks/:id` — any member except guest; hard delete; `204`.
 
-- All `/api/*` require valid session; household membership checked per request (not just auth).
-- Role enforcement server-side; UI hides but does not gate.
-- Household isolation: every query filters by `household_id` AND membership check.
-- Receipts: R2 keys namespaced `households/:hid/...`; proxied through Worker in v1 (presigned deferred).
-- PII minimized in logs; no secrets in client.
+There is **no** `POST .../tasks/:id/complete` and no `POST /api/households` / `PATCH /api/households/:hid` in v1; completion is `PATCH` with `completed`.
 
-## 8. Open design decisions
+**Errors:** `{error: {code, message}}` with HTTP status. Codes in use: `unauthorized` (401), `forbidden` (403), `not_found` (404), `validation` (400), `conflict` plus `invite_used` / `already_member` / `last_owner` / `cannot_remove_self` (409), `invite_expired` (410).
 
-1. Recurring instance horizon (default 12) — confirm.
-2. Receipt upload: proxied through Worker in v1 (presigned deferred).
-3. Notifications: deferred to v2; v1 has no notification center (FR-070 deferred). If a badge is needed, derive from recent activity.
-4. Offline: none in v1; graceful error states only.
+## 6. Frontend
 
-## 9. Traceability
+- One route, `/`, served from `public/index.html` by both the Bun server and the Worker's `ASSETS` binding. No client-side router, no build step.
+- Signed out: "Sign in with Freebuff". Signed in: household switcher (persisted in `localStorage`), create form (title, assignee, due date, priority), filter bar (assignee, status, priority, due), task list with checkbox completion, and per-row inline editing of assignee, due date, and priority.
+- Members and invites are API-only in v1; there is no members/settings screen yet.
+- All requests use `fetch` with same-origin credentials; the UI is not a security boundary — the server enforces roles.
 
-Each design element maps to FR/NFR IDs in `docs/requirements.md` and test cases in `docs/traceability.md`. Module names above correspond to the (trimmed) module list in the traceability matrix. Deferred items excluded from v1 test plan.
+## 7. Key flows
+
+- **Sign-in:** `/auth/freebuff/signin` → Freebuff OIDC → `/auth/freebuff/callback` → session cookie → page loads `/api/me`.
+- **First use:** `/api/me` with no memberships provisions `personal-<sub>` (household + owner membership) and returns it.
+- **Invite:** owner `POST .../invites` → shares the returned token → invitee (signed in, matching email if set) `POST /api/invites/:token/accept` → household appears in their switcher.
+- **Task completion:** checkbox → `PATCH .../tasks/:id {completed: true}`.
+- **Household switch:** `/api/households` populates the switcher; changing it reloads members and tasks for the selected `hid`.
+
+## 8. Security and privacy (NFR-001, NFR-002)
+
+- Auth on every `/api/*` except `/api/health`; membership checked per request, not just at sign-in.
+- Role enforcement server-side: guests are read-only on tasks; owners alone invite, change roles, and remove members; the last owner cannot be demoted or removed.
+- Writes require a same-origin `Origin`; foreign-origin writes return 403.
+- Every query is scoped by `household_id`; the client cannot read another household by supplying its id.
+- Personalized responses are `private, no-store`; no secrets in the client; no PII in logs.
+
+## 9. Deferred modules (v1.1)
+
+Designs retained from v0.1; none of this is implemented. Entity sketches: `Expense` (amount_cents, currency, category enum, date, payer_id, split_method, splits_json, receipt_r2_key), `InventoryItem`, `ShoppingListItem`, `CalendarEvent`; plus recurrence columns on tasks. Sketched endpoints: `/expenses`, `/balances`, `/inventory`, `/shopping-list`, `/events`, and receipt upload via R2. Each needs its own schema addition, validation, UI, and tests.
+
+## 10. Open design decisions
+
+1. **Timezone:** due filters use UTC (`date('now')`); household `timezone` is stored but unused. Apply it before relying on "today"/"overdue" in another zone.
+2. **Recurrence:** FR-011 stays deferred with `recurrence_rule`; bounded-horizon generation is still the intended approach.
+3. **Members/invites UI:** API-only in v1; a settings screen is needed before invites are usable without curl.
+4. **Notifications:** deferred to v2 (FR-070–072).
+5. **Offline:** none; graceful error states only.
+
+## 11. Traceability
+
+Design elements map to FR/NFR IDs in `docs/requirements.md` and to tests in `docs/traceability.md` and the suite (`src/core/parity.test.ts`, `src/worker/worker.test.ts`, `src/server/tasks.test.ts`). Deferred modules (§9) are outside the v1 test plan.
