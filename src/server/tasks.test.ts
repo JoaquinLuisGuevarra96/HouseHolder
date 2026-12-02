@@ -11,6 +11,17 @@ beforeEach(() => {
   db.run("DELETE FROM households");
 });
 
+describe("dev UI", () => {
+  test("GET / serves the Tasks UI", async () => {
+    const res = await handle(new Request(`${base}/`));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    const html = await res.text();
+    expect(html).toContain("HouseHolder");
+    expect(html).toContain("filterAssignee");
+  });
+});
+
 describe("auth gating", () => {
   test("GET /api/me returns 401 when signed out", async () => {
     const res = await handle(new Request(`${base}/api/me`));
