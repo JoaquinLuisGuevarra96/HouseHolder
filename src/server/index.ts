@@ -23,7 +23,13 @@ export async function handle(req: Request): Promise<Response> {
     });
   }
 
-  return coreHandle(req, { db: wrappedDb, auth, origin });
+  return coreHandle(req, {
+    db: wrappedDb,
+    auth,
+    origin,
+    resendApiKey: process.env.RESEND_API_KEY,
+    resendFrom: process.env.RESEND_FROM,
+  });
 }
 
 if (import.meta.main) {

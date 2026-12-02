@@ -8,6 +8,8 @@ interface Env {
   FREEBUFF_CLIENT_ID: string;
   APP_ORIGIN: string;
   FREEBUFF_ISSUER?: string;
+  RESEND_API_KEY?: string;
+  RESEND_FROM?: string;
 }
 
 let schemaReady: Promise<void> | null = null;
@@ -29,7 +31,13 @@ export default {
       if (!url.pathname.startsWith("/api/")) {
         return env.ASSETS.fetch(req);
       }
-      return coreHandle(req, { db: env.DB, auth, origin });
+      return coreHandle(req, {
+        db: env.DB,
+        auth,
+        origin,
+        resendApiKey: env.RESEND_API_KEY,
+        resendFrom: env.RESEND_FROM,
+      });
     });
     return wrapped(request);
   },

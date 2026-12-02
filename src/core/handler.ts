@@ -8,6 +8,8 @@ interface Ctx {
   db: Db;
   auth: any;
   origin: string;
+  resendApiKey?: string;
+  resendFrom?: string;
 }
 
 type Role = "owner" | "member" | "guest";
@@ -29,6 +31,36 @@ function isPriority(value: unknown): value is Priority {
 
 function isValidDate(value: unknown): value is string {
   return typeof value === "string" && !Number.isNaN(Date.parse(value));
+}
+
+function tzOffsetMs(tz: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(at);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "0";
+  const wall = Date.UTC(
+    +get("year"),
+    +get("month") - 1,
+    +get("day"),
+    +get("hour"),
+    +get("minute"),
+    +get("second"),
+  );
+  return wall - at.getTime();
+}
+
+function tzDayStartUtc(tz: string, dayOffset = 0, now: Date = new Date()): string {
+  const offset = tzOffsetMs(tz, now);
+  const todayIndex = Math.floor((now.getTime() + offset) / 86400000);
+  const startMs = (todayIndex + dayOffset) * 86400000 - offset;
+  return new Date(startMs).toISOString().slice(0, 19).replace("T", " ");
 }
 
 function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
@@ -87,7 +119,7 @@ async function resolveAssignee(
 }
 
 export async function handle(request: Request, ctx: Ctx): Promise<Response> {
-  const { db, auth, origin } = ctx;
+  const { db, auth, origin, resendApiKey, resendFrom } = ctx;
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
@@ -115,6 +147,43 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       memberships.push({ household_id: hid, role: "owner" });
     }
     return json({ user, memberships }, 200, PRIVATE);
+  }
+
+  // Create a household (any signed-in user becomes owner).
+  if (path === "/api/households" && method === "POST") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const body = await parseBody(request);
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name) return validation("name required");
+    const currency =
+      typeof body.currency === "string" && body.currency.trim()
+        ? body.currency.trim().toUpperCase()
+        : "USD";
+    const timezone =
+      typeof body.timezone === "string" && body.timezone.trim()
+        ? body.timezone.trim()
+        : "UTC";
+    const weekStart =
+      typeof body.week_start === "string" && body.week_start.trim()
+        ? body.week_start.trim()
+        : "monday";
+    const id = `household-${crypto.randomUUID()}`;
+    await db
+      .prepare(
+        "INSERT INTO households (id, name, currency, timezone, week_start, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .bind(id, name, currency, timezone, weekStart, user.sub)
+      .run();
+    await db
+      .prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'owner')")
+      .bind(id, user.sub)
+      .run();
+    const row = await db
+      .prepare("SELECT id, name, currency, timezone, week_start FROM households WHERE id = ?")
+      .bind(id)
+      .first();
+    return json({ household: row }, 201, PRIVATE);
   }
 
   // /api/households
@@ -240,6 +309,28 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       .prepare("SELECT id, household_id, email, role, expires_at FROM invitations WHERE id = ?")
       .bind(token)
       .first();
+    // Best-effort email delivery; the token link remains the fallback.
+    if (resendApiKey && email) {
+      const inviteUrl = `${origin}/?invite=${encodeURIComponent(token)}`;
+      const from = resendFrom || "HouseHolder <onboarding@resend.dev>";
+      try {
+        await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${resendApiKey}`,
+          },
+          body: JSON.stringify({
+            from,
+            to: [email],
+            subject: "You're invited to a HouseHolder household",
+            html: `<p>You've been invited to join a household on HouseHolder.</p><p><a href="${inviteUrl}">Accept the invite</a></p><p>Or paste this link: ${inviteUrl}</p>`,
+          }),
+        });
+      } catch {
+        // Email failure must not fail invite creation; token link is the fallback.
+      }
+    }
     return json({ invite }, 201, PRIVATE);
   }
 
@@ -284,10 +375,17 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const due = url.searchParams.get("due");
       if (due === "overdue") {
         where.push("due_at IS NOT NULL AND datetime(due_at) < datetime('now') AND status = 'open'");
-      } else if (due === "today") {
-        where.push("due_at IS NOT NULL AND date(due_at) = date('now')");
-      } else if (due === "week") {
-        where.push("due_at IS NOT NULL AND date(due_at) >= date('now') AND date(due_at) < date('now', '+7 days')");
+      } else if (due === "today" || due === "week") {
+        const hh = (await db
+          .prepare("SELECT timezone FROM households WHERE id = ?")
+          .bind(hid)
+          .first()) as { timezone?: string } | null;
+        const tz = hh?.timezone || "UTC";
+        const days = due === "week" ? 7 : 1;
+        const start = tzDayStartUtc(tz, 0);
+        const end = tzDayStartUtc(tz, days);
+        where.push("due_at IS NOT NULL AND datetime(due_at) >= ? AND datetime(due_at) < ?");
+        params.push(start, end);
       } else if (due) {
         return validation("due must be overdue, today, or week");
       }

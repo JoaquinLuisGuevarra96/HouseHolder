@@ -35,7 +35,26 @@
   <p id="householdRow" hidden>
     <label for="household" class="muted">Household</label>
     <select id="household"></select>
+    <button type="button" id="newHouseholdBtn">New household</button>
   </p>
+
+  <details id="membersSection" hidden>
+    <summary>Members &amp; invites</summary>
+    <table id="membersTable" style="width:100%;border-collapse:collapse;margin:0.5rem 0;">
+      <thead><tr><th align="left">Member</th><th align="left">Role</th><th></th></tr></thead>
+      <tbody id="membersBody"></tbody>
+    </table>
+    <form id="inviteForm" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+      <input id="inviteEmail" type="email" placeholder="Invite email (optional)" />
+      <select id="inviteRole">
+        <option value="member">Member</option>
+        <option value="guest">Guest</option>
+        <option value="owner">Owner</option>
+      </select>
+      <button type="submit">Invite</button>
+    </form>
+    <p id="inviteResult" class="muted"></p>
+  </details>
   <p><a id="signin" href="/auth/freebuff/signin?returnTo=%2F" hidden>Sign in with Freebuff</a></p>
   <form id="signoutForm" method="post" action="/auth/freebuff/signout" hidden><button type="submit">Sign out</button></form>
 
@@ -96,6 +115,13 @@
     const filterStatus = document.getElementById("filterStatus");
     const filterPriority = document.getElementById("filterPriority");
     const filterDue = document.getElementById("filterDue");
+    const newHouseholdBtn = document.getElementById("newHouseholdBtn");
+    const membersSection = document.getElementById("membersSection");
+    const membersBody = document.getElementById("membersBody");
+    const inviteForm = document.getElementById("inviteForm");
+    const inviteEmail = document.getElementById("inviteEmail");
+    const inviteRole = document.getElementById("inviteRole");
+    const inviteResult = document.getElementById("inviteResult");
 
     let HID = null;
     let MYSUB = null;
@@ -159,11 +185,117 @@
       }
     }
 
+    function isOwner() {
+      const h = HOUSEHOLDS.find((x) => x.id === HID);
+      return !!(h && h.role === "owner");
+    }
+
+    function renderMembers() {
+      membersBody.innerHTML = "";
+      for (const m of MEMBERS) {
+        const tr = document.createElement("tr");
+        const nameTd = document.createElement("td");
+        nameTd.textContent = labelFor(m.user_id);
+        const roleTd = document.createElement("td");
+        roleTd.textContent = m.role;
+        const actionsTd = document.createElement("td");
+        if (isOwner() && m.user_id !== MYSUB) {
+          const roleSelect = document.createElement("select");
+          roleSelect.setAttribute("aria-label", "Role");
+          for (const r of ["owner", "member", "guest"]) {
+            const o = document.createElement("option");
+            o.value = r;
+            o.textContent = r;
+            if (r === m.role) o.selected = true;
+            roleSelect.append(o);
+          }
+          roleSelect.addEventListener("change", () => changeRole(m.user_id, roleSelect.value));
+          const removeBtn = document.createElement("button");
+          removeBtn.type = "button";
+          removeBtn.textContent = "Remove";
+          removeBtn.addEventListener("click", () => removeMember(m.user_id));
+          actionsTd.append(roleSelect, removeBtn);
+        }
+        tr.append(nameTd, roleTd, actionsTd);
+        membersBody.append(tr);
+      }
+      membersSection.hidden = !HID;
+    }
+
     async function loadMembers() {
       const res = await fetch(`/api/households/${HID}/members`);
       const data = await res.json().catch(() => ({}));
       MEMBERS = data.members || [];
       populateMembers();
+      renderMembers();
+    }
+
+    async function changeRole(userId, role) {
+      status.textContent = "";
+      try {
+        const res = await fetch(`/api/households/${HID}/members/${encodeURIComponent(userId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role }),
+        });
+        if (!res.ok) {
+          status.textContent = "Failed to change role.";
+          status.className = "error";
+          return;
+        }
+        await loadMembers();
+      } catch {
+        status.textContent = "Failed to change role.";
+        status.className = "error";
+      }
+    }
+
+    async function removeMember(userId) {
+      if (!confirm(`Remove ${labelFor(userId)}?`)) return;
+      status.textContent = "";
+      try {
+        const res = await fetch(`/api/households/${HID}/members/${encodeURIComponent(userId)}`, {
+          method: "DELETE",
+        });
+        if (!res.ok) {
+          status.textContent = "Failed to remove member.";
+          status.className = "error";
+          return;
+        }
+        await loadMembers();
+      } catch {
+        status.textContent = "Failed to remove member.";
+        status.className = "error";
+      }
+    }
+
+    async function createHousehold() {
+      const name = prompt("New household name:");
+      if (!name || !name.trim()) return;
+      try {
+        const res = await fetch("/api/households", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: name.trim() }),
+        });
+        if (!res.ok) {
+          status.textContent = "Failed to create household.";
+          status.className = "error";
+          return;
+        }
+        const data = await res.json();
+        const householdsRes = await fetch("/api/households");
+        const hd = await householdsRes.json().catch(() => ({}));
+        HOUSEHOLDS = hd.households || [];
+        HID = data.household.id;
+        saveHousehold(HID);
+        populateHouseholds();
+        await loadMembers();
+        load();
+      } catch {
+        status.textContent = "Failed to create household.";
+        status.className = "error";
+      }
     }
 
     async function initAuth() {
@@ -187,11 +319,19 @@
         }
         populateHouseholds();
         await loadMembers();
+        if (new URLSearchParams(location.search).get("invite")) {
+          await acceptInviteFromUrl();
+          await loadMembers();
+        }
         addForm.hidden = false;
         filters.hidden = false;
         load();
       } else {
         authStatus.textContent = "Signed out.";
+        const inviteToken = new URLSearchParams(location.search).get("invite");
+        if (inviteToken) {
+          signin.href = `/auth/freebuff/signin?returnTo=${encodeURIComponent("/?invite=" + inviteToken)}`;
+        }
         signin.hidden = false;
         signoutForm.hidden = true;
         addForm.hidden = true;
@@ -401,6 +541,71 @@
 
     for (const select of [filterAssignee, filterStatus, filterPriority, filterDue]) {
       select.addEventListener("change", load);
+    }
+
+    newHouseholdBtn.addEventListener("click", createHousehold);
+
+    inviteForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      inviteResult.textContent = "";
+      try {
+        const res = await fetch(`/api/households/${HID}/invites`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: inviteEmail.value.trim() || undefined,
+            role: inviteRole.value,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          inviteResult.textContent = data?.error?.message || "Failed to invite.";
+          inviteResult.className = "error";
+          return;
+        }
+        const token = data.invite.id;
+        const link = `${location.origin}/?invite=${encodeURIComponent(token)}`;
+        inviteResult.textContent = `Invite created. Share: ${link}`;
+        inviteResult.className = "muted";
+        inviteEmail.value = "";
+      } catch {
+        inviteResult.textContent = "Failed to invite.";
+        inviteResult.className = "error";
+      }
+    });
+
+    async function acceptInviteFromUrl() {
+      const params = new URLSearchParams(location.search);
+      const token = params.get("invite");
+      if (!token) return;
+      try {
+        const res = await fetch(`/api/invites/${encodeURIComponent(token)}/accept`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+        });
+        if (res.ok) {
+          history.replaceState({}, "", location.pathname);
+          const householdsRes = await fetch("/api/households");
+          const hd = await householdsRes.json().catch(() => ({}));
+          HOUSEHOLDS = hd.households || [];
+          populateHouseholds();
+          if (HOUSEHOLDS.length) {
+            HID = HOUSEHOLDS[HOUSEHOLDS.length - 1].id;
+            saveHousehold(HID);
+            householdSelect.value = HID;
+          }
+          await loadMembers();
+          status.textContent = "Invite accepted.";
+          status.className = "muted";
+        } else {
+          const data = await res.json().catch(() => ({}));
+          status.textContent = data?.error?.message || "Failed to accept invite.";
+          status.className = "error";
+        }
+      } catch {
+        status.textContent = "Failed to accept invite.";
+        status.className = "error";
+      }
     }
 
     initAuth();
