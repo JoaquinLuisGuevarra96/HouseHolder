@@ -510,3 +510,154 @@ describe("worker receipts (FR-060)", () => {
     expect(after.status).toBe(404);
   });
 });
+
+describe("worker V2 two-account isolation (FR-020..FR-070, NFR-002)", () => {
+  const userA: TestUser = { sub: "v2-iso-a" };
+  const userB: TestUser = { sub: "v2-iso-b" };
+  let hA: string;
+  let hB: string;
+
+  beforeEach(async () => {
+    for (const t of ["receipts", "notifications", "calendar_events", "shopping_list_items", "inventory_items", "settlements", "budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"]) {
+      await env.DB.prepare(`DELETE FROM ${t}`).run();
+    }
+    hA = await ensureDefaultHousehold(env.DB, userA.sub);
+    hB = await ensureDefaultHousehold(env.DB, userB.sub);
+  });
+
+  function ctx(u: TestUser) {
+    return { db: env.DB, auth: { getUser: async () => u }, origin: ORIGIN };
+  }
+
+  test("budget: B cannot read/modify A's household budget limits", async () => {
+    const catsA = await api(`/api/households/${hA}/categories`, userA);
+    const catId = ((await catsA.json()) as any).categories[0].id;
+    const bRes = await api(`/api/households/${hA}/budgets`, userA, jsonInit("POST", { category_id: catId, month: "2026-12", limit_cents: 5000 }));
+    expect(bRes.status).toBe(201);
+    const bid = ((await bRes.json()) as any).budget.id;
+
+    // B's own household list is empty
+    const bList = await api(`/api/households/${hB}/budgets?month=2026-12`, userB);
+    expect(bList.status).toBe(200);
+    expect(((await bList.json()) as any).budgets).toEqual([]);
+
+    // B cannot patch/delete A's budget via A's household path
+    expect((await api(`/api/households/${hA}/budgets/${bid}`, userB, jsonInit("PATCH", { limit_cents: 9999 }))).status).toBe(403);
+    expect((await api(`/api/households/${hA}/budgets/${bid}`, userB, { method: "DELETE", headers: { Origin: ORIGIN } })).status).toBe(403);
+
+    // B cannot create a budget in A's household
+    expect((await api(`/api/households/${hA}/budgets`, userB, jsonInit("POST", { category_id: catId, month: "2026-12", limit_cents: 1 }))).status).toBe(403);
+  });
+
+  test("inventory: B cannot read/modify A's items", async () => {
+    const cRes = await api(`/api/households/${hA}/inventory`, userA, jsonInit("POST", { name: "Milk", quantity: 2, unit: "L" }));
+    expect(cRes.status).toBe(201);
+    const itemId = ((await cRes.json()) as any).item.id;
+
+    const bList = await api(`/api/households/${hB}/inventory`, userB);
+    expect(bList.status).toBe(200);
+    expect(((await bList.json()) as any).items).toEqual([]);
+
+    expect((await api(`/api/households/${hA}/inventory/${itemId}`, userB)).status).toBe(403);
+    expect((await api(`/api/households/${hA}/inventory/${itemId}`, userB, jsonInit("PATCH", { quantity: 0 }))).status).toBe(403);
+    expect((await api(`/api/households/${hA}/inventory/${itemId}`, userB, { method: "DELETE", headers: { Origin: ORIGIN } })).status).toBe(403);
+    expect((await api(`/api/households/${hA}/inventory`, userB, jsonInit("POST", { name: "X", quantity: 1, unit: "u" }))).status).toBe(403);
+  });
+
+  test("calendar: B cannot read/modify A's events", async () => {
+    const cRes = await api(`/api/households/${hA}/calendar`, userA, jsonInit("POST", { title: "E", start_at: "2026-12-10T10:00:00Z" }));
+    expect(cRes.status).toBe(201);
+    const eventId = ((await cRes.json()) as any).event.id;
+
+    const bList = await api(`/api/households/${hB}/calendar`, userB);
+    expect(bList.status).toBe(200);
+    expect(((await bList.json()) as any).events).toEqual([]);
+
+    expect((await api(`/api/households/${hA}/calendar/${eventId}`, userB)).status).toBe(403);
+    expect((await api(`/api/households/${hA}/calendar/${eventId}`, userB, jsonInit("PATCH", { title: "X" }))).status).toBe(403);
+    expect((await api(`/api/households/${hA}/calendar/${eventId}`, userB, { method: "DELETE", headers: { Origin: ORIGIN } })).status).toBe(403);
+    expect((await api(`/api/households/${hA}/calendar/${eventId}/advance`, userB, { method: "POST", headers: { Origin: ORIGIN } })).status).toBe(403);
+    expect((await api(`/api/households/${hA}/calendar`, userB, jsonInit("POST", { title: "X", start_at: "2026-12-10T10:00:00Z" }))).status).toBe(403);
+  });
+
+  test("receipts: B cannot download/delete A's receipt", async () => {
+    const catsA = await api(`/api/households/${hA}/categories`, userA);
+    const catId = ((await catsA.json()) as any).categories[0].id;
+    const eRes = await api(`/api/households/${hA}/expenses`, userA, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: catId }));
+    const expenseId = ((await eRes.json()) as any).expense.id;
+
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array([1, 2, 3, 4])], "r.png", { type: "image/png" }));
+    const up = await handle(
+      new Request(`${ORIGIN}/api/households/${hA}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: form }),
+      ctx(userA),
+    );
+    expect(up.status).toBe(201);
+    const receiptId = ((await up.json()) as any).receipt.id;
+
+    // B cannot download or delete A's receipt via A's household path
+    expect((await api(`/api/households/${hA}/receipts/${receiptId}`, userB)).status).toBe(403);
+    expect((await api(`/api/households/${hA}/receipts/${receiptId}`, userB, { method: "DELETE", headers: { Origin: ORIGIN } })).status).toBe(403);
+
+    // B cannot upload a receipt to A's expense
+    const form2 = new FormData();
+    form2.append("file", new File([new Uint8Array([9])], "x.png", { type: "image/png" }));
+    const up2 = await handle(
+      new Request(`${ORIGIN}/api/households/${hA}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: form2 }),
+      ctx(userB),
+    );
+    expect(up2.status).toBe(403);
+
+    // B's own household has no receipts (expense list empty)
+    const bExp = await api(`/api/households/${hB}/expenses`, userB);
+    expect(((await bExp.json()) as any).expenses).toEqual([]);
+  });
+
+  test("notifications: B cannot read/mark A's notifications", async () => {
+    // Insert a notification directly for userA
+    await env.DB.prepare("INSERT INTO notifications (user_id, household_id, type, payload_json) VALUES (?, ?, ?, ?)").bind(userA.sub, hA, "test", "{}").run();
+    const row = (await env.DB.prepare("SELECT id FROM notifications WHERE user_id = ?").bind(userA.sub).first()) as any;
+    const notifId = row.id;
+
+    // userB's list does not include userA's notification
+    const bList = await api("/api/notifications", userB);
+    expect(bList.status).toBe(200);
+    expect(((await bList.json()) as any).notifications).toEqual([]);
+
+    // userB cannot mark userA's notification read
+    const markRes = await api(`/api/notifications/${notifId}`, userB, jsonInit("PATCH", { read: true }));
+    expect(markRes.status).toBe(404);
+
+    // userB's unread count is 0
+    const uc = await api("/api/notifications/unread-count", userB);
+    const ucBody = (await uc.json()) as any;
+    expect(ucBody.count).toBe(0);
+  });
+
+  test("expenses/settlements/summary: B cannot access A's data", async () => {
+    const catsA = await api(`/api/households/${hA}/categories`, userA);
+    const catId = ((await catsA.json()) as any).categories[0].id;
+    const eRes = await api(`/api/households/${hA}/expenses`, userA, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: catId }));
+    const expenseId = ((await eRes.json()) as any).expense.id;
+
+    // summary scoped to A
+    const sumA = await api(`/api/households/${hA}/expenses/summary?month=2026-12`, userA);
+    expect(((await sumA.json()) as any).count).toBe(1);
+    const sumB = await api(`/api/households/${hB}/expenses/summary?month=2026-12`, userB);
+    expect(((await sumB.json()) as any).count).toBe(0);
+
+    // B cannot get/void A's expense via A's path
+    expect((await api(`/api/households/${hA}/expenses/${expenseId}`, userB)).status).toBe(403);
+    expect((await api(`/api/households/${hA}/expenses/${expenseId}`, userB, { method: "DELETE", headers: { Origin: ORIGIN } })).status).toBe(403);
+
+    // B cannot settle in A's household
+    expect((await api(`/api/households/${hA}/settlements`, userB, jsonInit("POST", { from_user_id: userA.sub, to_user_id: userA.sub, amount_cents: 100, date: "2026-12-02" }))).status).toBe(403);
+
+    // balances scoped to B's own household (no A data)
+    const balB = await api(`/api/households/${hB}/balances`, userB);
+    expect(balB.status).toBe(200);
+    const balBBody = (await balB.json()) as any;
+    expect(balBBody.balances.map((b: any) => b.user_id)).not.toContain(userA.sub);
+    expect(balBBody.balances.length).toBe(1);
+  });
+});
