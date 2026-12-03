@@ -615,7 +615,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     const token = decodeURIComponent(acceptMatch[1]);
     const invite = (await db
       .prepare(
-        "SELECT id, household_id, email, role, accepted_at, expires_at <= datetime('now') AS expired FROM invitations WHERE id = ?",
+        "SELECT id, household_id, email, role, invited_by, accepted_at, expires_at <= datetime('now') AS expired FROM invitations WHERE id = ?",
       )
       .bind(token)
       .first()) as any;
