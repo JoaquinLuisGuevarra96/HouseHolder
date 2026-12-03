@@ -1339,51 +1339,83 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (method === "PATCH" && expenseId) {
       if (!mem || mem.role === "guest") return forbidden();
       const body = await parseBody(request);
-      const existing = (await db
-        .prepare(
-          "SELECT id, amount_cents, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by FROM expenses WHERE id = ? AND household_id = ? AND voided = 0",
-        )
-        .bind(expenseId, hid)
-        .first()) as any;
+      const [existing, splitRes] = await Promise.all([
+        db
+          .prepare(
+            "SELECT id, amount_cents, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by FROM expenses WHERE id = ? AND household_id = ? AND voided = 0",
+          )
+          .bind(expenseId, hid)
+          .first(),
+        db.prepare("SELECT user_id, share_value, amount_cents FROM expense_splits WHERE expense_id = ?").bind(expenseId).all(),
+      ]) as [any, any];
       if (!existing) return notFound();
       if (mem.role !== "owner" && existing.created_by !== user.sub) return forbidden();
-      const splitRes = await db
-        .prepare("SELECT user_id, share_value, amount_cents FROM expense_splits WHERE expense_id = ?")
-        .bind(expenseId)
-        .all();
       const built = await resolveExpense(db, hid, user.sub, body, {
         ...existing,
         splits: (splitRes.results || []) as SplitRow[],
       });
       if (!built.ok) return validation(built.message);
       const draft = built.draft;
-      await db
-        .prepare(
-          "UPDATE expenses SET amount_cents = ?, category_id = ?, date = ?, payer_id = ?, split_method = ?, notes = ? WHERE id = ? AND household_id = ?",
-        )
-        .bind(draft.amount_cents, draft.category_id, draft.date, draft.payer_id, draft.split_method, draft.notes, expenseId, hid)
-        .run();
-      // Recurrence / reminder fields (FR-023).
+      // Validate recurrence / reminder fields up front (FR-023).
+      let recurrenceVal: string | null | undefined = undefined; // undefined => leave unchanged
       if (body.recurrence !== undefined) {
-        let rec: string | null = null;
-        if (body.recurrence !== null && body.recurrence !== "none") {
+        if (body.recurrence === null || body.recurrence === "none") {
+          recurrenceVal = null;
+        } else {
           if (!isRecurrence(body.recurrence)) return validation("recurrence must be daily, weekly, monthly, or none");
-          rec = body.recurrence as string;
+          recurrenceVal = body.recurrence as string;
         }
-        await db.prepare("UPDATE expenses SET recurrence = ? WHERE id = ? AND household_id = ?").bind(rec, expenseId, hid).run();
       }
+      let remindAtVal: string | null | undefined = undefined;
       if (body.remind_at !== undefined) {
         if (body.remind_at === null) {
-          await db.prepare("UPDATE expenses SET remind_at = NULL WHERE id = ? AND household_id = ?").bind(expenseId, hid).run();
+          remindAtVal = null;
         } else if (isValidDateOrDateTime(body.remind_at)) {
-          await db.prepare("UPDATE expenses SET remind_at = ? WHERE id = ? AND household_id = ?").bind(String(body.remind_at).trim(), expenseId, hid).run();
+          remindAtVal = String(body.remind_at).trim();
         } else {
           return validation("remind_at must be a valid date/time");
         }
       }
-      if (body.reminded !== undefined) {
-        await db.prepare("UPDATE expenses SET reminded = ? WHERE id = ? AND household_id = ?").bind(body.reminded === true ? 1 : 0, expenseId, hid).run();
+      const remindedVal: number | undefined = body.reminded !== undefined ? (body.reminded === true ? 1 : 0) : undefined;
+
+      // Fold conditional fields into the main UPDATE and use RETURNING to avoid
+      // a second round trip.
+      const sets: string[] = [
+        "amount_cents = ?",
+        "category_id = ?",
+        "date = ?",
+        "payer_id = ?",
+        "split_method = ?",
+        "notes = ?",
+      ];
+      const params: any[] = [
+        draft.amount_cents,
+        draft.category_id,
+        draft.date,
+        draft.payer_id,
+        draft.split_method,
+        draft.notes,
+      ];
+      if (recurrenceVal !== undefined) {
+        sets.push("recurrence = ?");
+        params.push(recurrenceVal);
       }
+      if (remindAtVal !== undefined) {
+        sets.push("remind_at = ?");
+        params.push(remindAtVal);
+      }
+      if (remindedVal !== undefined) {
+        sets.push("reminded = ?");
+        params.push(remindedVal);
+      }
+      params.push(expenseId, hid);
+      const row = (await db
+        .prepare(
+          `UPDATE expenses SET ${sets.join(", ")} WHERE id = ? AND household_id = ? RETURNING ${EXPENSE_COLUMNS}`,
+        )
+        .bind(...params)
+        .first()) as any;
+      if (!row) return notFound();
       // Batch the splits rewrite + audit into one round trip.
       const patchStmts: { sql: string; params?: any[] }[] = [
         { sql: "DELETE FROM expense_splits WHERE expense_id = ?", params: [expenseId] },
@@ -1403,12 +1435,6 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       } else {
         for (const q of patchStmts) await db.prepare(q.sql).bind(...(q.params || [])).run();
       }
-      const row = (await db
-        .prepare(
-          `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = ?`,
-        )
-        .bind(expenseId)
-        .first()) as any;
       return json({ expense: { ...row, splits: draft.splits } }, 200, PRIVATE);
     }
 
