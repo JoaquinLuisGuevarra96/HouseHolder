@@ -181,6 +181,20 @@ CREATE TABLE IF NOT EXISTS receipts (
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
   FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
 );
+-- Indexes for V2 query performance (NFR-003): every list/filter path scopes by household_id.
+CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_household ON tasks(household_id);
+CREATE INDEX IF NOT EXISTS idx_audit_household_created ON audit_log(household_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_categories_household ON categories(household_id);
+CREATE INDEX IF NOT EXISTS idx_expenses_household_voided_date ON expenses(household_id, voided, date DESC);
+CREATE INDEX IF NOT EXISTS idx_budget_limits_household_month ON budget_limits(household_id, month);
+CREATE INDEX IF NOT EXISTS idx_settlements_household ON settlements(household_id);
+CREATE INDEX IF NOT EXISTS idx_inventory_household ON inventory_items(household_id);
+CREATE INDEX IF NOT EXISTS idx_shopping_household ON shopping_list_items(household_id);
+CREATE INDEX IF NOT EXISTS idx_calendar_household_start ON calendar_events(household_id, start_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, read);
+CREATE INDEX IF NOT EXISTS idx_receipts_household ON receipts(household_id);
+CREATE INDEX IF NOT EXISTS idx_receipts_expense ON receipts(expense_id);
 `;
 
 export const INVENTORY_COLUMNS = "id, household_id, name, quantity, unit, location, expiry, low_stock_threshold, created_by, created_at, updated_at";
