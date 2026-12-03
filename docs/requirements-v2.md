@@ -80,7 +80,7 @@ Priority uses MoSCoW: **M** Must, **S** Should, **C** Could, **W** Won't (this r
 - **FR-020** Record expense with amount, category, date, payer, split method. (M) — AC: amount > 0; date valid ISO; payer must be an active member; returns 201 with expense.
 - **FR-021** Categories: default set + custom. (M) — AC: default categories seeded per household; custom category unique per household (case-insensitive).
 - **FR-022** Split methods: equal, by percentage, by amount, by shares. (M) — AC: splits sum to total within 1 cent; percentages sum to 100.
-- **FR-023** Recurring bills with reminders. (S) — AC: bill generates next instance on due date; reminder shown in-app.
+- **FR-023** Recurring bills with reminders. (S) — AC: a bill with `remind_at` appears in the in-app reminder list once due and creates one in-app notification per user who checks; the next instance is generated when a member advances the bill (`POST .../expenses/:id/advance`). Manual advance is the intended V2 mechanism because Workers have no background scheduler.
 - **FR-024** Monthly summary & category breakdown. (M) — AC: totals by category for a given month; excludes voided expenses.
 - **FR-025** Settle balances between members (record, not pay). (M) — AC: records a settlement entry; updates net balances; no money movement.
 - **FR-026** Budget goals/limits per category. (C) — AC: alert when spending exceeds limit (in-app).
@@ -173,7 +173,7 @@ Priority uses MoSCoW: **M** Must, **S** Should, **C** Could, **W** Won't (this r
 
 ## 7. Risks & open questions
 
-- Hosting (Workers/D1) constraints: no long-running jobs — affects recurring bills/events reminders and notification delivery; mitigate with request-time generation + in-app polling.
+- Hosting (Workers/D1) constraints: no long-running jobs — affects recurring bills/events reminders and notification delivery; mitigate with request-time checks + in-app polling, and manual advance for the next recurrence instance.
 - R2 needed for receipts (FR-060) — new binding; requires `sites_add_storage` (r2) in preview/production.
 - Scope creep across 5 new modules; mitigate by shipping Must first, Should/Could as capacity allows.
 - Multi-tenant household isolation remains security-critical; extend tests to new modules.

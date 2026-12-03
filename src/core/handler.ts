@@ -72,11 +72,25 @@ function inventoryStatus(row: any): { low_stock: boolean; expiring: boolean; day
   return { low_stock, expiring, days_until_expiry };
 }
 
+function isReminderDue(row: any): boolean {
+  return (
+    !!row.remind_at &&
+    !row.reminded &&
+    !Number.isNaN(Date.parse(row.remind_at)) &&
+    Date.parse(row.remind_at) <= Date.now()
+  );
+}
+
 function enrichCalendar(row: any): any {
   if (!row) return row;
-  const reminderDue =
-    !!row.remind_at && !row.reminded && !Number.isNaN(Date.parse(row.remind_at)) && Date.parse(row.remind_at) <= Date.now();
-  return { ...row, all_day: !!row.all_day, reminded: !!row.reminded, reminder_due: reminderDue };
+  return { ...row, all_day: !!row.all_day, reminded: !!row.reminded, reminder_due: isReminderDue(row) };
+}
+
+// Expenses keep `reminded` as the stored 0/1 flag for API compatibility; the
+// derived `reminder_due` is what the UI uses to surface a due bill reminder.
+function enrichExpense(row: any): any {
+  if (!row) return row;
+  return { ...row, reminder_due: isReminderDue(row) };
 }
 
 function advanceEvent(start: string, end: string | null, recurrence: string): { start: string; end: string | null } | null {
@@ -1221,6 +1235,35 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       if (!mem) return forbidden();
     }
 
+    if (method === "GET" && !expenseId && url.searchParams.get("reminders") === "true") {
+      // Due bill reminders (FR-023): list bills whose remind_at has passed and
+      // that have not been acknowledged, and create one in-app notification per
+      // user/bill (deduped by notification existence).
+      if (!(await getMembership(db, hid, user.sub))) return forbidden();
+      const res = await db
+        .prepare(
+          `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? AND voided = 0 AND remind_at IS NOT NULL AND reminded = 0 ORDER BY remind_at, id`,
+        )
+        .bind(hid)
+        .all();
+      const now = Date.now();
+      const dueRows = ((res.results || []) as any[]).filter(
+        (r) => !Number.isNaN(Date.parse(r.remind_at)) && Date.parse(r.remind_at) <= now,
+      );
+      for (const r of dueRows) {
+        const alreadyNotified = await db
+          .prepare(
+            "SELECT 1 FROM notifications WHERE user_id = ? AND type = ? AND json_extract(payload_json, '$.expense_id') = ?",
+          )
+          .bind(user.sub, "bill.reminder", r.id)
+          .first();
+        if (!alreadyNotified) {
+          await createNotification(db, user.sub, hid, "bill.reminder", { expense_id: r.id });
+        }
+      }
+      return json({ reminders: dueRows.map(enrichExpense) }, 200, PRIVATE);
+    }
+
     if (method === "GET" && !expenseId) {
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
@@ -1241,7 +1284,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         db.prepare(`SELECT ${RECEIPT_COLUMNS} FROM receipts WHERE household_id = ? ORDER BY id`).bind(hid).all(),
       ]);
       if (!membership) return forbidden();
-      const expenses = (expenseRes.results || []) as any[];
+      const expenses = ((expenseRes.results || []) as any[]).map(enrichExpense);
       const splitsByExpense = new Map<number, SplitRow[]>();
       for (const s of (splitRes.results || []) as any[]) {
         const list = splitsByExpense.get(s.expense_id) || [];
@@ -1806,10 +1849,20 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .all();
       const now = Date.now();
       const dueRows = ((res.results || []) as any[]).filter((r) => !Number.isNaN(Date.parse(r.remind_at)) && Date.parse(r.remind_at) <= now);
-      for (const r of dueRows) {
-        await createNotification(db, user.sub, hid, "reminder.due", { event_id: r.id, title: r.title, remind_at: r.remind_at });
-      }
       const due = dueRows.map(enrichCalendar);
+      for (const r of dueRows) {
+        // Dedup by notification existence, not by the user-acknowledged `reminded` flag,
+        // so a reminder stays listed until acknowledged but notifies only once.
+        const alreadyNotified = await db
+          .prepare(
+            "SELECT 1 FROM notifications WHERE user_id = ? AND type = ? AND json_extract(payload_json, '$.event_id') = ?",
+          )
+          .bind(user.sub, "reminder.due", r.id)
+          .first();
+        if (!alreadyNotified) {
+          await createNotification(db, user.sub, hid, "reminder.due", { event_id: r.id, title: r.title, remind_at: r.remind_at });
+        }
+      }
       return json({ reminders: due }, 200, PRIVATE);
     }
 

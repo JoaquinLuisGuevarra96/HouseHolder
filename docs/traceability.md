@@ -112,7 +112,7 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 | FR-020 | `handler.test.ts` (budget suite); parity (budgetScenario) | create → 201 with splits summing to the amount; PATCH edit recomputes splits; delete voids (row and splits kept) → 204 then 404; audit `expense.create`/`expense.update`/`expense.void` |
 | FR-021 | parity (budgetScenario); `handler.test.ts` | default categories seeded once (parity asserts the six names); custom category create 201 with `is_default: 0`; duplicate (case-insensitive) → 409 `category_exists` |
 | FR-022 | `handler.test.ts` (budget suite) | equal (default), percent and shares splits; percent ≠ 100 and amount splits that miss the total → 400; odd cent goes to the payer (334/333/333 of 1000) |
-| FR-023 | `handler.test.ts` (recurring bill test); parity (n/a) | advance generates next monthly instance; non-recurring advance → 400 |
+| FR-023 | `handler.test.ts` (recurring bill test, bill reminders test); parity (n/a) | advance generates next monthly instance; non-recurring advance → 400; due `remind_at` surfaces in `GET .../expenses?reminders=true` and creates one `bill.reminder` notification per user/bill (deduped); `PATCH {reminded:true}` clears it. Manual advance is the intended V2 mechanism (docs/requirements-v2.md §3.3). |
 | FR-024 | `handler.test.ts`; parity (budgetScenario) | monthly total; by-category totals (parity: Food 1000, Rent 301); voided expenses excluded from list, summary and balances |
 | FR-025 | `handler.test.ts`; parity (budgetScenario) | net = paid − owed per member; parity asserts owner +400 / member −400, recomputed after delete |
 | FR-026 | `handler.test.ts` ("budget limits raise an over-limit alert (FR-026)"); parity (budgetScenario) | limit POST 201, duplicate 409, member write 403, PATCH 200, DELETE 204/404, over-limit alert in GET /budgets |
@@ -123,7 +123,7 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 | FR-040 | `handler.test.ts` (calendar test); parity (calendarScenario) | create event 201; range filter; guest read-only; delete 204 |
 | FR-041 | `handler.test.ts` (calendar test); parity (calendarScenario) | remind_at; reminders list due now; mark reminded; reminder_due flag |
 | FR-042 | `handler.test.ts` (calendar test); parity (calendarScenario) | recurrence weekly; advance generates next instance; non-recurring advance → 400 |
-| FR-070 | `handler.test.ts` (notifications test) | create via expense split; unread count; mark read; read-all; foreign user 404 |
+| FR-070 | `handler.test.ts` (notifications tests); parity/worker (notification triggers) | create via task assignment, expense split, low-stock, reminder-due, invite acceptance and `bill.reminder`; unread count; mark read; read-all; foreign user 404 |
 
 ### Partial / not yet covered (v1)
 | Req | Status | Reason |
