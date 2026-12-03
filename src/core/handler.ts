@@ -948,9 +948,11 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     await ensureCategories(db, hid);
 
     if (method === "GET") {
+      const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+      const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const res = await db
-        .prepare("SELECT id, name, is_default FROM categories WHERE household_id = ? ORDER BY is_default DESC, name")
-        .bind(hid)
+        .prepare("SELECT id, name, is_default FROM categories WHERE household_id = ? ORDER BY is_default DESC, name LIMIT ? OFFSET ?")
+        .bind(hid, limit, offset)
         .all();
       return json({ categories: res.results || [] }, 200, PRIVATE);
     }
@@ -986,9 +988,11 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (method === "GET" && !budgetId) {
       const month = url.searchParams.get("month") || new Date().toISOString().slice(0, 7);
       if (!isIsoMonth(month)) return validation("month must be YYYY-MM");
+      const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+      const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const res = await db
-        .prepare(`${BUDGET_SELECT} WHERE b.household_id = ? AND b.month = ? ORDER BY c.name`)
-        .bind(hid, month)
+        .prepare(`${BUDGET_SELECT} WHERE b.household_id = ? AND b.month = ? ORDER BY c.name LIMIT ? OFFSET ?`)
+        .bind(hid, month, limit, offset)
         .all();
       const budgets = ((res.results || []) as any[]).map(enrichBudget);
       return json({ month, budgets, alerts: budgets.filter((b) => b.over) }, 200, PRIVATE);
@@ -1104,9 +1108,11 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (!mem) return forbidden();
 
     if (method === "GET" && !settlementId) {
+      const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+      const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const res = await db
-        .prepare(`SELECT ${SETTLEMENT_COLUMNS} FROM settlements WHERE household_id = ? ORDER BY date DESC, id DESC`)
-        .bind(hid)
+        .prepare(`SELECT ${SETTLEMENT_COLUMNS} FROM settlements WHERE household_id = ? ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`)
+        .bind(hid, limit, offset)
         .all();
       return json({ settlements: res.results || [] }, 200, PRIVATE);
     }
@@ -1209,13 +1215,15 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     }
 
     if (method === "GET" && !expenseId) {
+      const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+      const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const [membership, expenseRes, splitRes, receiptRes] = await Promise.all([
         db.prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1").bind(hid, user.sub).first(),
         db
           .prepare(
-            `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? AND voided = 0 ORDER BY date DESC, id DESC`,
+            `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? AND voided = 0 ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`,
           )
-          .bind(hid)
+          .bind(hid, limit, offset)
           .all(),
         db
           .prepare(
@@ -1376,14 +1384,25 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       if (body.reminded !== undefined) {
         await db.prepare("UPDATE expenses SET reminded = ? WHERE id = ? AND household_id = ?").bind(body.reminded === true ? 1 : 0, expenseId, hid).run();
       }
-      await db.prepare("DELETE FROM expense_splits WHERE expense_id = ?").bind(expenseId).run();
+      // Batch the splits rewrite + audit into one round trip.
+      const patchStmts: { sql: string; params?: any[] }[] = [
+        { sql: "DELETE FROM expense_splits WHERE expense_id = ?", params: [expenseId] },
+      ];
       for (const split of draft.splits) {
-        await db
-          .prepare("INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)")
-          .bind(expenseId, split.user_id, split.share_value, split.amount_cents)
-          .run();
+        patchStmts.push({
+          sql: "INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)",
+          params: [expenseId, split.user_id, split.share_value, split.amount_cents],
+        });
       }
-      await logAudit(db, hid, user.sub, "expense.update", String(expenseId));
+      patchStmts.push({
+        sql: "INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, ?, ?)",
+        params: [hid, user.sub, "expense.update", String(expenseId)],
+      });
+      if (typeof db.batch === "function") {
+        await db.batch(patchStmts);
+      } else {
+        for (const q of patchStmts) await db.prepare(q.sql).bind(...(q.params || [])).run();
+      }
       const row = (await db
         .prepare(
           `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = ?`,
@@ -1435,6 +1454,8 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const lowStockOnly = url.searchParams.get("low_stock") === "true";
       const expiringDaysRaw = url.searchParams.get("expiring");
       const expiringDays = expiringDaysRaw === null ? null : Number(expiringDaysRaw);
+      const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+      const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const [membership, itemRes] = await Promise.all([
         db.prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1").bind(hid, user.sub).first(),
         db.prepare(`SELECT ${INVENTORY_COLUMNS} FROM inventory_items WHERE household_id = ? ORDER BY name, id`).bind(hid).all(),
@@ -1447,6 +1468,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       if (expiringDays !== null && !Number.isNaN(expiringDays)) {
         items = items.filter((i) => i.days_until_expiry !== null && i.days_until_expiry >= 0 && i.days_until_expiry <= expiringDays);
       }
+      items = items.slice(offset, offset + limit);
       return json({ items }, 200, PRIVATE);
     }
 
@@ -1581,9 +1603,11 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const params: any[] = [hid];
       if (checkedParam === "true") { where.push("checked = 1"); }
       else if (checkedParam === "false") { where.push("checked = 0"); }
+      const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+      const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const res = await db
-        .prepare(`SELECT ${SHOPPING_COLUMNS} FROM shopping_list_items WHERE ${where.join(" AND ")} ORDER BY checked, id`)
-        .bind(...params)
+        .prepare(`SELECT ${SHOPPING_COLUMNS} FROM shopping_list_items WHERE ${where.join(" AND ")} ORDER BY checked, id LIMIT ? OFFSET ?`)
+        .bind(...params, limit, offset)
         .all();
       return json({ items: res.results || [] }, 200, PRIVATE);
     }
@@ -1777,9 +1801,11 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const params: any[] = [hid];
       if (from) { where.push("start_at >= ?"); params.push(from); }
       if (to) { where.push("start_at <= ?"); params.push(to); }
+      const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+      const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const res = await db
-        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE ${where.join(" AND ")} ORDER BY start_at, id`)
-        .bind(...params)
+        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE ${where.join(" AND ")} ORDER BY start_at, id LIMIT ? OFFSET ?`)
+        .bind(...params, limit, offset)
         .all();
       return json({ events: ((res.results || []) as any[]).map(enrichCalendar) }, 200, PRIVATE);
     }
