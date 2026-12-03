@@ -159,12 +159,9 @@ type SplitInput = { user_id: string; value: number };
 type SplitRow = { user_id: string; share_value: number; amount_cents: number };
 
 async function ensureCategories(db: Db, householdId: string): Promise<void> {
-  for (const name of DEFAULT_CATEGORIES) {
-    await db
-      .prepare("INSERT OR IGNORE INTO categories (household_id, name, is_default) VALUES (?, ?, 1)")
-      .bind(householdId, name)
-      .run();
-  }
+  const values = DEFAULT_CATEGORIES.map(() => "(?, ?, 1)").join(", ");
+  const params = DEFAULT_CATEGORIES.flatMap((name) => [householdId, name]);
+  await db.prepare(`INSERT OR IGNORE INTO categories (household_id, name, is_default) VALUES ${values}`).bind(...params).run();
 }
 
 function isIsoDate(value: unknown): value is string {
@@ -172,9 +169,11 @@ function isIsoDate(value: unknown): value is string {
 }
 
 function isIsoMonth(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}$/.test(value)) return false;
-  const month = Number(value.slice(5, 7));
-  return month >= 1 && month <= 12;
+  return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
+function isPositiveCents(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
 }
 
 // Split `amount` cents by non-negative weights, handing the rounding remainder to one participant.
@@ -192,8 +191,8 @@ function computeSplits(
   memberIds: string[],
   payerId: string,
 ): { ok: true; splits: SplitRow[] } | { ok: false; message: string } {
-  const participants = inputs.length ? inputs : memberIds.map((user_id) => ({ user_id, value: 1 }));
   if (method !== "equal" && !inputs.length) return { ok: false, message: "splits required for this split_method" };
+  const participants = inputs.length ? inputs : memberIds.map((user_id) => ({ user_id, value: 1 }));
   if (participants.some((p) => !memberIds.includes(p.user_id))) {
     return { ok: false, message: "split user must be a household member" };
   }
@@ -234,8 +233,7 @@ const BUDGET_SELECT =
   "SELECT b.id, b.category_id, c.name AS category, b.month, b.limit_cents, COALESCE((SELECT SUM(e.amount_cents) FROM expenses e WHERE e.household_id = b.household_id AND e.category_id = b.category_id AND e.voided = 0 AND substr(e.date, 1, 7) = b.month), 0) AS spent_cents FROM budget_limits b JOIN categories c ON c.id = b.category_id";
 
 function enrichBudget(row: any): any {
-  const spent = row.spent_cents ?? 0;
-  return { ...row, spent_cents: spent, remaining_cents: row.limit_cents - spent, over: spent > row.limit_cents };
+  return { ...row, remaining_cents: row.limit_cents - row.spent_cents, over: row.spent_cents > row.limit_cents };
 }
 
 async function budgetById(db: Db, householdId: string, id: number): Promise<any | null> {
@@ -800,9 +798,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const month = typeof body.month === "string" ? body.month : "";
       if (!isIsoMonth(month)) return validation("month must be YYYY-MM");
       const limit = body.limit_cents;
-      if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
-        return validation("limit_cents must be a positive integer");
-      }
+      if (!isPositiveCents(limit)) return validation("limit_cents must be a positive integer");
       const category = (await db
         .prepare("SELECT id FROM categories WHERE id = ? AND household_id = ?")
         .bind(body.category_id, hid)
@@ -828,9 +824,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       if (!existing) return notFound();
       const body = await parseBody(request);
       const limit = body.limit_cents;
-      if (typeof limit !== "number" || !Number.isInteger(limit) || limit <= 0) {
-        return validation("limit_cents must be a positive integer");
-      }
+      if (!isPositiveCents(limit)) return validation("limit_cents must be a positive integer");
       await db.prepare("UPDATE budget_limits SET limit_cents = ? WHERE id = ?").bind(limit, budgetId).run();
       return json({ budget: await budgetById(db, hid, Number(budgetId)) }, 200, PRIVATE);
     }
@@ -933,9 +927,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       if (mem.role === "guest") return forbidden();
       const body = await parseBody(request);
       const amount = body.amount_cents;
-      if (typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0) {
-        return validation("amount_cents must be a positive integer");
-      }
+      if (!isPositiveCents(amount)) return validation("amount_cents must be a positive integer");
       if (!isIsoDate(body.date)) return validation("date must be YYYY-MM-DD");
 
       await ensureCategories(db, hid);

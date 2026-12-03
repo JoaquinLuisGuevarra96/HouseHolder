@@ -196,7 +196,6 @@
     let MEMBERS = [];
     let HOUSEHOLDS = [];
     let CATEGORIES = [];
-    let LIMITS = [];
     const HOUSEHOLD_KEY = "hh.household";
 
     function labelFor(userId) {
@@ -686,11 +685,10 @@
       }
     }
 
-    function renderLimits(limits, alerts) {
-      LIMITS = limits;
+    function renderLimits(month, limits, alerts) {
       limitList.innerHTML = "";
       if (!limits.length) {
-        limitList.innerHTML = "<li class='muted'>No limits for this month.</li>";
+        limitList.innerHTML = `<li class='muted'>No limits for ${month}.</li>`;
       }
       for (const l of limits) {
         const li = document.createElement("li");
@@ -700,18 +698,21 @@
         const meta = document.createElement("span");
         meta.className = "meta";
         meta.textContent = l.over ? `over by ${money(-l.remaining_cents)}` : `${money(l.remaining_cents)} left`;
-        const del = document.createElement("button");
-        del.type = "button";
-        del.className = "editBtn";
-        del.textContent = "Remove";
-        del.setAttribute("aria-label", `Remove ${l.category} limit`);
-        del.addEventListener("click", () => deleteLimit(l.id));
-        li.append(name, meta, del);
+        li.append(name, meta);
+        if (isOwner()) {
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "editBtn";
+          del.textContent = "Remove";
+          del.setAttribute("aria-label", `Remove ${l.category} limit`);
+          del.addEventListener("click", () => deleteLimit(l.id));
+          li.append(del);
+        }
         limitList.append(li);
       }
       budgetAlerts.hidden = !alerts.length;
       budgetAlerts.textContent = alerts.length
-        ? `Over budget: ${alerts.map((a) => `${a.category} ${money(a.spent_cents)} of ${money(a.limit_cents)}`).join(" · ")}`
+        ? `Over budget (${month}): ${alerts.map((a) => `${a.category} ${money(a.spent_cents)} of ${money(a.limit_cents)}`).join(" · ")}`
         : "";
     }
 
@@ -721,24 +722,31 @@
       budgetStatus.className = "muted";
       try {
         const month = new Date().toISOString().slice(0, 7);
-        const [cats, expenses, summary, budgets, balances] = await Promise.all([
+        const [cats, expenses, summary, balances] = await Promise.all([
           fetch(`/api/households/${HID}/categories`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/expenses`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/expenses/summary?month=${month}`).then((r) => r.json()).catch(() => ({})),
-          fetch(`/api/households/${HID}/budgets?month=${month}`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/balances`).then((r) => r.json()).catch(() => ({})),
         ]);
         CATEGORIES = cats.categories || [];
         renderCategoryOptions();
         renderExpenses(expenses.expenses || []);
         renderSummary(summary);
-        renderLimits(budgets.budgets || [], budgets.alerts || []);
         renderBalances(balances.balances || []);
         budgetSection.hidden = false;
+        limitForm.hidden = !isOwner();
+        await loadLimits();
       } catch {
         budgetStatus.textContent = "Failed to load budget.";
         budgetStatus.className = "error";
       }
+    }
+
+    async function loadLimits() {
+      if (!HID) return;
+      const month = limitMonth.value || new Date().toISOString().slice(0, 7);
+      const data = await fetch(`/api/households/${HID}/budgets?month=${month}`).then((r) => r.json()).catch(() => ({}));
+      renderLimits(month, data.budgets || [], data.alerts || []);
     }
 
     async function deleteLimit(id) {
@@ -749,8 +757,10 @@
         budgetStatus.className = "error";
         return;
       }
-      loadBudget();
+      loadLimits();
     }
+
+    limitMonth.addEventListener("change", loadLimits);
 
     limitForm.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -758,12 +768,13 @@
       if (!limit_cents || limit_cents <= 0) return;
       const month = limitMonth.value || new Date().toISOString().slice(0, 7);
       const category_id = Number(limitCategory.value);
-      const existing = LIMITS.find((l) => l.category_id === category_id && l.month === month);
-      const url = existing ? `/api/households/${HID}/budgets/${existing.id}` : `/api/households/${HID}/budgets`;
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
       try {
-        const res = await fetch(url, {
+        // Read the month's limits fresh so an existing one is updated rather than POSTed over (409).
+        const current = await fetch(`/api/households/${HID}/budgets?month=${month}`).then((r) => r.json()).catch(() => ({}));
+        const existing = (current.budgets || []).find((l) => l.category_id === category_id);
+        const res = await fetch(existing ? `/api/households/${HID}/budgets/${existing.id}` : `/api/households/${HID}/budgets`, {
           method: existing ? "PATCH" : "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(existing ? { limit_cents } : { category_id, month, limit_cents }),
@@ -775,7 +786,7 @@
           return;
         }
         limitAmount.value = "";
-        loadBudget();
+        loadLimits();
       } catch {
         budgetStatus.textContent = "Failed to save limit.";
         budgetStatus.className = "error";
