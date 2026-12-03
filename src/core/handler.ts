@@ -316,19 +316,9 @@ async function resolveExpense(
     if (!category) return { ok: false, message: "unknown category_id" };
     categoryId = category.id;
   }
-  if (categoryId === null) {
-    const first = (await db
-      .prepare("SELECT id FROM categories WHERE household_id = ? ORDER BY is_default DESC, id LIMIT 1")
-      .bind(householdId)
-      .first()) as any;
-    categoryId = first.id;
-  }
 
   const payerId =
     typeof body.payer_id === "string" && body.payer_id.trim() ? body.payer_id.trim() : existing?.payer_id ?? actorId;
-  if (!(await getMembership(db, householdId, payerId))) {
-    return { ok: false, message: "payer_id must be a household member" };
-  }
 
   const splitMethod = typeof body.split_method === "string" ? body.split_method : existing?.split_method ?? "equal";
   if (!(SPLIT_METHODS as readonly string[]).includes(splitMethod)) {
@@ -340,10 +330,20 @@ async function resolveExpense(
         value: typeof s?.value === "number" ? s.value : 0,
       }))
     : (existing?.splits || []).map((s) => ({ user_id: s.user_id, value: s.share_value }));
-  const memberRes = await db
-    .prepare("SELECT user_id FROM memberships WHERE household_id = ? AND active = 1")
-    .bind(householdId)
-    .all();
+
+  // Parallelize independent lookups (combined queries).
+  const [firstCat, payerMem, memberRes] = await Promise.all([
+    categoryId === null
+      ? db.prepare("SELECT id FROM categories WHERE household_id = ? ORDER BY is_default DESC, id LIMIT 1").bind(householdId).first()
+      : Promise.resolve(null),
+    getMembership(db, householdId, payerId),
+    db.prepare("SELECT user_id FROM memberships WHERE household_id = ? AND active = 1").bind(householdId).all(),
+  ]);
+  if (categoryId === null) {
+    if (!firstCat) return { ok: false, message: "unknown category" };
+    categoryId = (firstCat as any).id;
+  }
+  if (!payerMem) return { ok: false, message: "payer_id must be a household member" };
   const memberIds = ((memberRes.results || []) as any[]).map((m) => m.user_id);
   const computed = computeSplits(amount, splitMethod as SplitMethod, inputs, memberIds, payerId);
   if (!computed.ok) return { ok: false, message: computed.message };
@@ -1240,9 +1240,6 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (method === "POST" && !expenseId) {
       if (!mem || mem.role === "guest") return forbidden();
       const body = await parseBody(request);
-      const built = await resolveExpense(db, hid, user.sub, body);
-      if (!built.ok) return validation(built.message);
-      const draft = built.draft;
       // Recurrence (FR-023): optional daily/weekly/monthly.
       let recurrence: string | null = null;
       if (body.recurrence !== undefined && body.recurrence !== null && body.recurrence !== "none") {
@@ -1254,7 +1251,13 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         if (!isValidDateOrDateTime(body.remind_at)) return validation("remind_at must be a valid date/time");
         remindAt = String(body.remind_at).trim();
       }
-      const household = (await db.prepare("SELECT currency FROM households WHERE id = ?").bind(hid).first()) as any;
+      // Parallelize resolveExpense with the household currency lookup.
+      const [built, household] = await Promise.all([
+        resolveExpense(db, hid, user.sub, body),
+        db.prepare("SELECT currency FROM households WHERE id = ?").bind(hid).first(),
+      ]);
+      if (!built.ok) return validation(built.message);
+      const draft = built.draft;
       const info = await db
         .prepare(
           "INSERT INTO expenses (household_id, amount_cents, currency, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
@@ -1262,7 +1265,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .bind(
           hid,
           draft.amount_cents,
-          household?.currency || "USD",
+          (household as any)?.currency || "USD",
           draft.category_id,
           draft.date,
           draft.payer_id,
@@ -1274,13 +1277,26 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         )
         .run();
       const id = info.meta.last_row_id;
+      // Batch the dependent writes (splits + audit) into a single round trip.
+      const batchStmts: { sql: string; params?: any[] }[] = [];
       for (const split of draft.splits) {
-        await db
-          .prepare("INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)")
-          .bind(id, split.user_id, split.share_value, split.amount_cents)
-          .run();
+        batchStmts.push({
+          sql: "INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)",
+          params: [id, split.user_id, split.share_value, split.amount_cents],
+        });
       }
-      await logAudit(db, hid, user.sub, "expense.create", String(id));
+      batchStmts.push({
+        sql: "INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, ?, ?)",
+        params: [hid, user.sub, "expense.create", String(id)],
+      });
+      if (batchStmts.length && typeof db.batch === "function") {
+        await db.batch(batchStmts);
+      } else {
+        for (const q of batchStmts) {
+          await db.prepare(q.sql).bind(...(q.params || [])).run();
+        }
+      }
+      // Best-effort notifications stay individual (try/catch semantics).
       for (const split of draft.splits) {
         if (split.user_id !== user.sub) {
           await createNotification(db, split.user_id, hid, "expense.split", { expense_id: id, amount_cents: draft.amount_cents });

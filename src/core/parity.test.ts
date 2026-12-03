@@ -24,7 +24,17 @@ let proxy: any;
 beforeAll(async () => {
   bunDb = createBunDb(":memory:").wrappedDb;
   proxy = await getPlatformProxy({ configPath: "./wrangler.toml", persist: false, envFiles: [] });
-  d1Db = proxy.env.DB as Db;
+  const rawD1 = proxy.env.DB;
+  d1Db = {
+    prepare: (sql: string) => rawD1.prepare(sql),
+    async batch(queries: { sql: string; params?: any[] }[]) {
+      const stmts = queries.map((q) => {
+        const stmt = rawD1.prepare(q.sql);
+        return q.params && q.params.length ? stmt.bind(...q.params) : stmt;
+      });
+      return rawD1.batch(stmts);
+    },
+  } as Db;
   await ensureSchema(bunDb);
   await ensureSchema(d1Db);
 }, 60000);

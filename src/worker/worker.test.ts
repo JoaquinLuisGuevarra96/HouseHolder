@@ -9,6 +9,20 @@ const ORIGIN = "http://127.0.0.1:8787";
 
 let proxy: any;
 let env: any;
+let db: any;
+
+function wrapDb(raw: any): any {
+  return {
+    prepare: (sql: string) => raw.prepare(sql),
+    async batch(queries: { sql: string; params?: any[] }[]) {
+      const stmts = queries.map((q) => {
+        const stmt = raw.prepare(q.sql);
+        return q.params && q.params.length ? stmt.bind(...q.params) : stmt;
+      });
+      return raw.batch(stmts);
+    },
+  };
+}
 
 beforeAll(async () => {
   // envFiles: [] keeps the suite hermetic: bindings come from wrangler.toml only,
@@ -16,6 +30,7 @@ beforeAll(async () => {
   proxy = await getPlatformProxy({ configPath: "./wrangler.toml", persist: false, envFiles: [] });
   env = proxy.env;
   await ensureSchema(env.DB);
+  db = wrapDb(env.DB);
 }, 60000);
 
 afterAll(async () => {
@@ -39,7 +54,7 @@ type TestUser = { sub: string; email?: string };
 // can be tested without a real OIDC session.
 function api(path: string, user: TestUser | null, init: RequestInit = {}): Promise<Response> {
   return handle(new Request(`${ORIGIN}${path}`, init), {
-    db: env.DB,
+    db,
     auth: { getUser: async () => user },
     origin: ORIGIN,
   });
@@ -447,7 +462,7 @@ describe("worker receipts (FR-060)", () => {
   }
 
   function ctxFor(user: TestUser) {
-    return { db: env.DB, auth: { getUser: async () => user }, origin: ORIGIN };
+    return { db, auth: { getUser: async () => user }, origin: ORIGIN };
   }
 
   test("upload validates input and enforces roles", async () => {
@@ -526,7 +541,7 @@ describe("worker V2 two-account isolation (FR-020..FR-070, NFR-002)", () => {
   });
 
   function ctx(u: TestUser) {
-    return { db: env.DB, auth: { getUser: async () => u }, origin: ORIGIN };
+    return { db, auth: { getUser: async () => u }, origin: ORIGIN };
   }
 
   test("budget: B cannot read/modify A's household budget limits", async () => {
