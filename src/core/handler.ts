@@ -1224,13 +1224,39 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (method === "GET" && !expenseId) {
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
+      const filters: string[] = ["household_id = ?", "voided = 0"];
+      const filterParams: any[] = [hid];
+      const categoryFilter = url.searchParams.get("category");
+      if (categoryFilter !== null) {
+        if (!/^\d+$/.test(categoryFilter)) return validation("category must be a category id");
+        filters.push("category_id = ?");
+        filterParams.push(Number(categoryFilter));
+      }
+      const payerFilter = url.searchParams.get("payer");
+      if (payerFilter !== null) {
+        if (!payerFilter) return validation("payer must be a user id");
+        filters.push("payer_id = ?");
+        filterParams.push(payerFilter);
+      }
+      const fromFilter = url.searchParams.get("from");
+      if (fromFilter !== null) {
+        if (!isIsoDate(fromFilter)) return validation("from must be YYYY-MM-DD");
+        filters.push("date >= ?");
+        filterParams.push(fromFilter);
+      }
+      const toFilter = url.searchParams.get("to");
+      if (toFilter !== null) {
+        if (!isIsoDate(toFilter)) return validation("to must be YYYY-MM-DD");
+        filters.push("date <= ?");
+        filterParams.push(toFilter);
+      }
       const [membership, expenseRes, splitRes, receiptRes] = await Promise.all([
         db.prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1").bind(hid, user.sub).first(),
         db
           .prepare(
-            `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? AND voided = 0 ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`,
+            `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE ${filters.join(" AND ")} ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`,
           )
-          .bind(hid, limit, offset)
+          .bind(...filterParams, limit, offset)
           .all(),
         db
           .prepare(
