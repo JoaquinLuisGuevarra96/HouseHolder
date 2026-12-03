@@ -313,7 +313,6 @@ async function resolveExpense(
   const date = body.date ?? existing?.date;
   if (!isIsoDate(date)) return { ok: false, message: "date must be YYYY-MM-DD" };
 
-  await ensureCategories(db, householdId);
   let categoryId = existing?.category_id ?? null;
   if (body.category_id !== undefined && body.category_id !== null) {
     const category = (await db
@@ -347,8 +346,16 @@ async function resolveExpense(
     db.prepare("SELECT user_id FROM memberships WHERE household_id = ? AND active = 1").bind(householdId).all(),
   ]);
   if (categoryId === null) {
-    if (!firstCat) return { ok: false, message: "unknown category" };
-    categoryId = (firstCat as any).id;
+    let fc = firstCat;
+    if (!fc) {
+      // Seed defaults on first use (replaces the separate ensureCategories SELECT).
+      const values = DEFAULT_CATEGORIES.map(() => "(?, ?, 1)").join(", ");
+      const params = DEFAULT_CATEGORIES.flatMap((name) => [householdId, name]);
+      await db.prepare(`INSERT OR IGNORE INTO categories (household_id, name, is_default) VALUES ${values}`).bind(...params).run();
+      fc = await db.prepare("SELECT id FROM categories WHERE household_id = ? ORDER BY is_default DESC, id LIMIT 1").bind(householdId).first();
+    }
+    if (!fc) return { ok: false, message: "unknown category" };
+    categoryId = (fc as any).id;
   }
   if (!payerMem) return { ok: false, message: "payer_id must be a household member" };
   const memberIds = ((memberRes.results || []) as any[]).map((m) => m.user_id);
@@ -1305,13 +1312,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         sql: "INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, ?, ?)",
         params: [hid, user.sub, "expense.create", String(id)],
       });
-      if (typeof db.batch === "function") {
-        await db.batch(batchStmts);
-      } else {
-        for (const q of batchStmts) {
-          await db.prepare(q.sql).bind(...(q.params || [])).run();
-        }
-      }
+      await db.batch(batchStmts);
       // Best-effort notifications: batch the per-member inserts into one round trip.
       const notifStmts: { sql: string; params?: any[] }[] = [];
       for (const split of draft.splits) {
@@ -1324,11 +1325,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       }
       if (notifStmts.length) {
         try {
-          if (typeof db.batch === "function") {
-            await db.batch(notifStmts);
-          } else {
-            for (const q of notifStmts) await db.prepare(q.sql).bind(...(q.params || [])).run();
-          }
+          await db.batch(notifStmts);
         } catch {
           // Notifications are best-effort; never fail the primary operation.
         }
@@ -1430,11 +1427,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         sql: "INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, ?, ?)",
         params: [hid, user.sub, "expense.update", String(expenseId)],
       });
-      if (typeof db.batch === "function") {
-        await db.batch(patchStmts);
-      } else {
-        for (const q of patchStmts) await db.prepare(q.sql).bind(...(q.params || [])).run();
-      }
+      await db.batch(patchStmts);
       return json({ expense: { ...row, splits: draft.splits } }, 200, PRIVATE);
     }
 
