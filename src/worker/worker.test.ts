@@ -676,3 +676,85 @@ describe("worker V2 two-account isolation (FR-020..FR-070, NFR-002)", () => {
     expect(balBBody.balances.length).toBe(1);
   });
 });
+
+
+describe("worker notifications triggers (FR-070)", () => {
+  const owner: TestUser = { sub: "wn-owner", email: "owner@example.com" };
+  const member: TestUser = { sub: "wn-member", email: "m@example.com" };
+  const guest: TestUser = { sub: "wn-guest", email: "g@example.com" };
+  let hid: string;
+  beforeEach(async () => {
+    for (const t of ["receipts", "notifications", "calendar_events", "shopping_list_items", "inventory_items", "settlements", "budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"]) {
+      await env.DB.prepare(`DELETE FROM ${t}`).run();
+    }
+    hid = await ensureDefaultHousehold(env.DB, owner.sub);
+    await env.DB.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?)").bind(hid, member.sub, "member").run();
+  });
+  test("task assignment notifies assignee on create and reassign", async () => {
+    const c = await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "T", assignee_id: member.sub }));
+    expect(c.status).toBe(201);
+    const cBody = await c.json() as any;
+    const id = cBody.task.id;
+    const n = await api("/api/notifications", member);
+    const nBody = await n.json() as any;
+    expect(n.status).toBe(200);
+    expect(nBody.notifications).toHaveLength(1);
+    expect(nBody.notifications[0].type).toBe("task.assigned");
+    const p = await api(`/api/households/${hid}/tasks/${id}`, owner, jsonInit("PATCH", { assignee_id: member.sub }));
+    expect(p.status).toBe(200);
+    const n2 = await api("/api/notifications", member);
+    const n2Body = await n2.json() as any;
+    expect(n2Body.notifications).toHaveLength(2);
+  });
+  test("low-stock notifies on create", async () => {
+    const c = await api(`/api/households/${hid}/inventory`, owner, jsonInit("POST", { name: "Milk", quantity: 1, unit: "L", low_stock_threshold: 2 }));
+    expect(c.status).toBe(201);
+    const n = await api("/api/notifications", owner);
+    const nBody = await n.json() as any;
+    expect(nBody.notifications).toHaveLength(1);
+    expect(nBody.notifications[0].type).toBe("inventory.low_stock");
+  });
+  test("reminder-due notifies on reminders check and dedups", async () => {
+    const c = await api(`/api/households/${hid}/calendar`, owner, jsonInit("POST", { title: "Standup", start_at: "2026-12-10T10:00:00Z", remind_at: "2020-01-01T00:00:00.000Z" }));
+    expect(c.status).toBe(201);
+    const r1 = await api(`/api/households/${hid}/calendar?reminders=true`, owner);
+    expect(r1.status).toBe(200);
+    const r1Body = await r1.json() as any;
+    expect(r1Body.reminders).toHaveLength(1);
+    const n1 = await api("/api/notifications", owner);
+    const n1Body = await n1.json() as any;
+    expect(n1Body.notifications).toHaveLength(1);
+    expect(n1Body.notifications[0].type).toBe("reminder.due");
+    const r2 = await api(`/api/households/${hid}/calendar?reminders=true`, owner);
+    expect(r2.status).toBe(200);
+    const n2 = await api("/api/notifications", owner);
+    const n2Body = await n2.json() as any;
+    expect(n2Body.notifications).toHaveLength(1);
+  });
+  test("invite acceptance notifies inviter", async () => {
+    const inv = await api(`/api/households/${hid}/invites`, owner, jsonInit("POST", { role: "member" }));
+    expect(inv.status).toBe(201);
+    const invBody = await inv.json() as any;
+    const token = invBody.invite.id;
+    const acc = await api(`/api/invites/${token}/accept`, guest, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(acc.status).toBe(200);
+    const n = await api("/api/notifications", owner);
+    const nBody = await n.json() as any;
+    expect(nBody.notifications).toHaveLength(1);
+    expect(nBody.notifications[0].type).toBe("invite.accepted");
+  });
+  test("expense split notifies split members", async () => {
+    const cats = await api(`/api/households/${hid}/categories`, owner);
+    const catsBody = await cats.json() as any;
+    const foodId = catsBody.categories[0].id;
+    const e = await api(`/api/households/${hid}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: foodId }));
+    expect(e.status).toBe(201);
+    const nm = await api("/api/notifications", member);
+    const nmBody = await nm.json() as any;
+    expect(nmBody.notifications).toHaveLength(1);
+    expect(nmBody.notifications[0].type).toBe("expense.split");
+    const no = await api("/api/notifications", owner);
+    const noBody = await no.json() as any;
+    expect(noBody.notifications).toHaveLength(0);
+  });
+});

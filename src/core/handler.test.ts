@@ -494,6 +494,70 @@ describe("handler (in-memory)", () => {
     expect((list.body as any).categories.filter((c: any) => c.name.toLowerCase() === "groceries")).toHaveLength(1);
   });
 
+  test("custom category delete is owner-only and blocked for defaults and in-use categories (FR-021)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const created = await request(`/api/households/${HID}/categories`, owner, jsonInit("POST", { name: "Pets" }));
+    expect(created.status).toBe(201);
+    const categoryId = (created.body as any).category.id;
+
+    const memberDelete = await request(`/api/households/${HID}/categories/${categoryId}`, member, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(memberDelete.status).toBe(403);
+
+    const del = await request(`/api/households/${HID}/categories/${categoryId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(del.status).toBe(204);
+    const delAgain = await request(`/api/households/${HID}/categories/${categoryId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(delAgain.status).toBe(404);
+
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const defaultId = (cats.body as any).categories.find((c: any) => c.name === "Food").id;
+    const defaultDelete = await request(`/api/households/${HID}/categories/${defaultId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(defaultDelete.status).toBe(409);
+    expect((defaultDelete.body as any).error.code).toBe("category_in_use");
+
+    const inUse = await request(`/api/households/${HID}/categories`, owner, jsonInit("POST", { name: "Travel" }));
+    const inUseId = (inUse.body as any).category.id;
+    await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 100, date: "2026-12-02", category_id: inUseId }));
+    const inUseDelete = await request(`/api/households/${HID}/categories/${inUseId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(inUseDelete.status).toBe(409);
+    expect((inUseDelete.body as any).error.code).toBe("category_in_use");
+  });
+
+  test("expense list filters by category, payer and date range (FR-020, FR-024)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories.find((c: any) => c.name === "Food").id;
+    const rentId = (cats.body as any).categories.find((c: any) => c.name === "Rent").id;
+
+    await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 100, date: "2026-12-01", category_id: foodId, payer_id: "owner" }));
+    await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 200, date: "2026-12-02", category_id: rentId, payer_id: "member" }));
+    await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 300, date: "2026-12-03", category_id: foodId, payer_id: "member" }));
+
+    const byCategory = await request(`/api/households/${HID}/expenses?category=${foodId}`, owner);
+    expect(byCategory.status).toBe(200);
+    expect((byCategory.body as any).expenses).toHaveLength(2);
+    expect((byCategory.body as any).expenses.every((e: any) => e.category_id === foodId)).toBe(true);
+
+    const byPayer = await request(`/api/households/${HID}/expenses?payer=member`, owner);
+    expect((byPayer.body as any).expenses).toHaveLength(2);
+    expect((byPayer.body as any).expenses.every((e: any) => e.payer_id === "member")).toBe(true);
+
+    const byRange = await request(`/api/households/${HID}/expenses?from=2026-12-02&to=2026-12-03`, owner);
+    expect((byRange.body as any).expenses).toHaveLength(2);
+    expect((byRange.body as any).expenses.map((e: any) => e.date).sort()).toEqual(["2026-12-02", "2026-12-03"]);
+
+    const badFrom = await request(`/api/households/${HID}/expenses?from=nope`, owner);
+    expect(badFrom.status).toBe(400);
+    const badCategory = await request(`/api/households/${HID}/expenses?category=nope`, owner);
+    expect(badCategory.status).toBe(400);
+  });
+
   test("inventory: add, low-stock flag, shopping list seed and check-off (FR-030, FR-031, FR-032)", async () => {
     const owner: TestUser = { sub: "owner" };
     await request("/api/me", owner);
@@ -659,6 +723,64 @@ describe("handler (in-memory)", () => {
     expect(bad.status).toBe(400);
   });
 
+  test("recurring bill reminders surface in-app and notify once (FR-023, FR-070)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories[0].id;
+    const created = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 500,
+      date: "2026-12-02",
+      category_id: foodId,
+      recurrence: "monthly",
+      remind_at: new Date(Date.now() - 1000).toISOString(),
+    }));
+    expect(created.status).toBe(201);
+    const expenseId = (created.body as any).expense.id;
+
+    const list = await request(`/api/households/${HID}/expenses`, owner);
+    expect((list.body as any).expenses.find((e: any) => e.id === expenseId).reminder_due).toBe(true);
+
+    const reminders = await request(`/api/households/${HID}/expenses?reminders=true`, owner);
+    expect(reminders.status).toBe(200);
+    expect((reminders.body as any).reminders).toHaveLength(1);
+    expect((reminders.body as any).reminders[0]).toMatchObject({ id: expenseId, amount_cents: 500, reminder_due: true });
+
+    const ownerNotifs = await request("/api/notifications", owner);
+    const billNotifs = (ownerNotifs.body as any).notifications.filter((n: any) => n.type === "bill.reminder");
+    expect(billNotifs).toHaveLength(1);
+    expect(JSON.parse(billNotifs[0].payload_json).expense_id).toBe(expenseId);
+
+    // A second check does not duplicate the notification.
+    await request(`/api/households/${HID}/expenses?reminders=true`, owner);
+    const ownerNotifs2 = await request("/api/notifications", owner);
+    expect((ownerNotifs2.body as any).notifications.filter((n: any) => n.type === "bill.reminder")).toHaveLength(1);
+
+    // Another member checking gets their own reminder notification.
+    const memberReminders = await request(`/api/households/${HID}/expenses?reminders=true`, member);
+    expect((memberReminders.body as any).reminders).toHaveLength(1);
+    const memberNotifs = await request("/api/notifications", member);
+    expect((memberNotifs.body as any).notifications.filter((n: any) => n.type === "bill.reminder")).toHaveLength(1);
+
+    // A future reminder is not due and is not listed.
+    await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 100,
+      date: "2026-12-02",
+      category_id: foodId,
+      remind_at: new Date(Date.now() + 86400000).toISOString(),
+    }));
+    const reminders2 = await request(`/api/households/${HID}/expenses?reminders=true`, owner);
+    expect((reminders2.body as any).reminders).toHaveLength(1);
+
+    // Acknowledging clears the reminder from the list.
+    const ack = await request(`/api/households/${HID}/expenses/${expenseId}`, owner, jsonInit("PATCH", { reminded: true }));
+    expect(ack.status).toBe(200);
+    const reminders3 = await request(`/api/households/${HID}/expenses?reminders=true`, owner);
+    expect((reminders3.body as any).reminders).toHaveLength(0);
+  });
+
   test("receipts: upload, download, delete (FR-060)", async () => {
     const owner: TestUser = { sub: "owner" };
     const member: TestUser = { sub: "member" };
@@ -775,5 +897,275 @@ describe("handler (in-memory)", () => {
       memberCtx,
     );
     expect(selfDelete.status).toBe(204);
+  });
+
+  test("inventory PATCH updates fields, low-stock flag and validation (FR-030, FR-031)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const created = await request(`/api/households/${HID}/inventory`, owner, jsonInit("POST", {
+      name: "Milk", quantity: 1, unit: "L", location: "fridge", expiry: "2026-12-10", low_stock_threshold: 2,
+    }));
+    expect(created.status).toBe(201);
+    const id = (created.body as any).item.id;
+
+    const patched = await request(`/api/households/${HID}/inventory/${id}`, owner, jsonInit("PATCH", {
+      name: "Whole Milk", quantity: 5, unit: "L", location: "pantry", expiry: null, low_stock_threshold: null,
+    }));
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).item).toMatchObject({ name: "Whole Milk", quantity: 5, location: "pantry", expiry: null, low_stock_threshold: null, low_stock: false });
+
+    const badQty = await request(`/api/households/${HID}/inventory/${id}`, owner, jsonInit("PATCH", { quantity: -1 }));
+    expect(badQty.status).toBe(400);
+    const badExpiry = await request(`/api/households/${HID}/inventory/${id}`, owner, jsonInit("PATCH", { expiry: "not-a-date" }));
+    expect(badExpiry.status).toBe(400);
+    const badThreshold = await request(`/api/households/${HID}/inventory/${id}`, owner, jsonInit("PATCH", { low_stock_threshold: -2 }));
+    expect(badThreshold.status).toBe(400);
+    const empty = await request(`/api/households/${HID}/inventory/${id}`, owner, jsonInit("PATCH", {}));
+    expect(empty.status).toBe(400);
+    const missing = await request(`/api/households/${HID}/inventory/9999`, owner, jsonInit("PATCH", { quantity: 1 }));
+    expect(missing.status).toBe(404);
+
+    // guest cannot patch
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'guest')").bind(HID, "guest").run();
+    const guestPatch = await request(`/api/households/${HID}/inventory/${id}`, { sub: "guest" }, jsonInit("PATCH", { quantity: 1 }));
+    expect(guestPatch.status).toBe(403);
+  });
+
+  test("calendar PATCH updates fields, recurrence, reminders and validation (FR-040, FR-041, FR-042)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const start = new Date(Date.now() + 86400000).toISOString();
+    const end = new Date(Date.now() + 2 * 86400000).toISOString();
+    const created = await request(`/api/households/${HID}/calendar`, owner, jsonInit("POST", {
+      title: "Standup", start_at: start, end_at: end, all_day: false, recurrence: "weekly", remind_at: new Date(Date.now() - 1000).toISOString(),
+    }));
+    expect(created.status).toBe(201);
+    const id = (created.body as any).event.id;
+
+    const patched = await request(`/api/households/${HID}/calendar/${id}`, owner, jsonInit("PATCH", {
+      title: "Sync", description: "daily sync", start_at: start, end_at: null, all_day: true,
+      recurrence: "monthly", remind_at: null, reminded: true,
+    }));
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).event).toMatchObject({ title: "Sync", description: "daily sync", all_day: true, recurrence: "monthly", remind_at: null, reminded: true });
+
+    const badTitle = await request(`/api/households/${HID}/calendar/${id}`, owner, jsonInit("PATCH", { title: "" }));
+    expect(badTitle.status).toBe(400);
+    const badStart = await request(`/api/households/${HID}/calendar/${id}`, owner, jsonInit("PATCH", { start_at: "nope" }));
+    expect(badStart.status).toBe(400);
+    const badEnd = await request(`/api/households/${HID}/calendar/${id}`, owner, jsonInit("PATCH", { end_at: "nope" }));
+    expect(badEnd.status).toBe(400);
+    const badRecurrence = await request(`/api/households/${HID}/calendar/${id}`, owner, jsonInit("PATCH", { recurrence: "yearly" }));
+    expect(badRecurrence.status).toBe(400);
+    const badRemind = await request(`/api/households/${HID}/calendar/${id}`, owner, jsonInit("PATCH", { remind_at: "nope" }));
+    expect(badRemind.status).toBe(400);
+    const empty = await request(`/api/households/${HID}/calendar/${id}`, owner, jsonInit("PATCH", {}));
+    expect(empty.status).toBe(400);
+    const missing = await request(`/api/households/${HID}/calendar/9999`, owner, jsonInit("PATCH", { title: "X" }));
+    expect(missing.status).toBe(404);
+
+    // guest cannot patch
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'guest')").bind(HID, "guest").run();
+    const guestPatch = await request(`/api/households/${HID}/calendar/${id}`, { sub: "guest" }, jsonInit("PATCH", { title: "X" }));
+    expect(guestPatch.status).toBe(403);
+  });
+
+  test("expense PATCH recurrence, remind_at, reminded and validation (FR-020, FR-023)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories.find((c: any) => c.name === "Food").id;
+    const created = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 500, date: "2026-12-02", category_id: foodId, recurrence: "monthly", remind_at: "2026-12-01",
+    }));
+    expect(created.status).toBe(201);
+    const id = (created.body as any).expense.id;
+
+    const patched = await request(`/api/households/${HID}/expenses/${id}`, owner, jsonInit("PATCH", {
+      recurrence: "weekly", remind_at: "2026-12-05", reminded: true, notes: "rent",
+    }));
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).expense).toMatchObject({ recurrence: "weekly", remind_at: "2026-12-05", reminded: 1, notes: "rent" });
+
+    // disable recurrence / reminder
+    const cleared = await request(`/api/households/${HID}/expenses/${id}`, owner, jsonInit("PATCH", { recurrence: "none", remind_at: null, reminded: false }));
+    expect(cleared.status).toBe(200);
+    expect((cleared.body as any).expense).toMatchObject({ recurrence: null, remind_at: null, reminded: 0 });
+
+    const badRecurrence = await request(`/api/households/${HID}/expenses/${id}`, owner, jsonInit("PATCH", { recurrence: "yearly" }));
+    expect(badRecurrence.status).toBe(400);
+    const badRemind = await request(`/api/households/${HID}/expenses/${id}`, owner, jsonInit("PATCH", { remind_at: "nope" }));
+    expect(badRemind.status).toBe(400);
+    const missing = await request(`/api/households/${HID}/expenses/9999`, owner, jsonInit("PATCH", { notes: "x" }));
+    expect(missing.status).toBe(404);
+
+    // non-owner/non-creator cannot patch
+    const memberPatch = await request(`/api/households/${HID}/expenses/${id}`, member, jsonInit("PATCH", { notes: "x" }));
+    expect(memberPatch.status).toBe(403);
+
+    // advancing a non-recurring expense is rejected
+    const adv = await request(`/api/households/${HID}/expenses/${id}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(adv.status).toBe(400);
+  });
+
+  test("reminder due flag and recurrence advance generate next instance (FR-023, FR-041, FR-042)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories[0].id;
+    // recurring bill with a past remind_at -> reminder_due true
+    const bill = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 100, date: "2026-12-02", category_id: foodId, recurrence: "monthly", remind_at: new Date(Date.now() - 1000).toISOString(),
+    }));
+    expect(bill.status).toBe(201);
+    expect((bill.body as any).expense.remind_at).toBeTruthy();
+    const billId = (bill.body as any).expense.id;
+    const adv = await request(`/api/households/${HID}/expenses/${billId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(adv.status).toBe(201);
+    expect((adv.body as any).expense.date).toBe("2027-01-02");
+    // advance again on the original (now? original still exists) -> generates another? guard: original recurrence still present, so second advance creates duplicate instance; instead verify non-recurring guard already covered.
+
+    // recurring event advance generates next instance
+    const start = new Date(Date.now() + 86400000).toISOString();
+    const ev = await request(`/api/households/${HID}/calendar`, owner, jsonInit("POST", { title: "E", start_at: start, recurrence: "weekly" }));
+    const evId = (ev.body as any).event.id;
+    const eAdv = await request(`/api/households/${HID}/calendar/${evId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(eAdv.status).toBe(201);
+    expect((eAdv.body as any).event.title).toBe("E");
+    const list = await request(`/api/households/${HID}/calendar`, owner);
+    expect((list.body as any).events.length).toBe(2);
+  });
+
+  test("shopping list PATCH quantity and checked toggle (FR-032)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const manual = await request(`/api/households/${HID}/shopping-list`, owner, jsonInit("POST", { name: "Bread", quantity: 2, unit: "loaf" }));
+    const id = (manual.body as any).item.id;
+    const patched = await request(`/api/households/${HID}/shopping-list/${id}`, owner, jsonInit("PATCH", { quantity: 4, checked: true }));
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).item).toMatchObject({ quantity: 4, checked: 1 });
+    const bad = await request(`/api/households/${HID}/shopping-list/${id}`, owner, jsonInit("PATCH", {}));
+    expect(bad.status).toBe(400);
+    const missing = await request(`/api/households/${HID}/shopping-list/9999`, owner, jsonInit("PATCH", { checked: true }));
+    expect(missing.status).toBe(404);
+  });
+
+  test("notifications: task assignment triggers on create and reassign (FR-070)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const created = await request(`/api/households/${HID}/tasks`, owner, jsonInit("POST", { title: "T", assignee_id: "member" }));
+    expect(created.status).toBe(201);
+    const list = await request("/api/notifications", member);
+    expect(list.status).toBe(200);
+    expect((list.body as any).notifications).toHaveLength(1);
+    expect((list.body as any).notifications[0].type).toBe("task.assigned");
+    const payload = JSON.parse((list.body as any).notifications[0].payload_json);
+    expect(payload.title).toBe("T");
+
+    // reassigning an existing task notifies the new assignee
+    const taskId = (created.body as any).task.id;
+    const patched = await request(`/api/households/${HID}/tasks/${taskId}`, owner, jsonInit("PATCH", { assignee_id: "member" }));
+    expect(patched.status).toBe(200);
+    const list2 = await request("/api/notifications", member);
+    expect((list2.body as any).notifications).toHaveLength(2);
+    expect((list2.body as any).notifications.every((n: any) => n.type === "task.assigned")).toBe(true);
+
+    // assigning to self does not notify
+    const selfTask = await request(`/api/households/${HID}/tasks`, owner, jsonInit("POST", { title: "Self", assignee_id: "owner" }));
+    expect(selfTask.status).toBe(201);
+    const ownerNotifs = await request("/api/notifications", owner);
+    expect((ownerNotifs.body as any).notifications).toHaveLength(0);
+  });
+
+  test("notifications: low-stock triggers on create and update (FR-031, FR-070)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+
+    const created = await request(`/api/households/${HID}/inventory`, owner, jsonInit("POST", {
+      name: "Milk", quantity: 1, unit: "L", low_stock_threshold: 2,
+    }));
+    expect(created.status).toBe(201);
+    expect((created.body as any).item.low_stock).toBe(true);
+    const notifs = await request("/api/notifications", owner);
+    expect((notifs.body as any).notifications).toHaveLength(1);
+    expect((notifs.body as any).notifications[0].type).toBe("inventory.low_stock");
+
+    // patching into a low-stock state notifies again
+    const ok = await request(`/api/households/${HID}/inventory`, owner, jsonInit("POST", { name: "Bread", quantity: 5, unit: "loaf", low_stock_threshold: 2 }));
+    const breadId = (ok.body as any).item.id;
+    await request(`/api/households/${HID}/inventory/${breadId}`, owner, jsonInit("PATCH", { quantity: 1 }));
+    const notifs2 = await request("/api/notifications", owner);
+    expect((notifs2.body as any).notifications).toHaveLength(2);
+    expect((notifs2.body as any).notifications.some((n: any) => n.type === "inventory.low_stock")).toBe(true);
+
+    // non-low-stock create does not notify
+    const plenty = await request(`/api/households/${HID}/inventory`, owner, jsonInit("POST", { name: "Rice", quantity: 10, unit: "kg", low_stock_threshold: 2 }));
+    expect(plenty.status).toBe(201);
+    const notifs3 = await request("/api/notifications", owner);
+    expect((notifs3.body as any).notifications).toHaveLength(2);
+  });
+
+  test("notifications: reminder-due triggers on reminders check (FR-041, FR-070)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const start = new Date(Date.now() + 86400000).toISOString();
+    const created = await request(`/api/households/${HID}/calendar`, owner, jsonInit("POST", {
+      title: "Standup", start_at: start, remind_at: new Date(Date.now() - 1000).toISOString(),
+    }));
+    expect(created.status).toBe(201);
+
+    const reminders = await request(`/api/households/${HID}/calendar?reminders=true`, owner);
+    expect(reminders.status).toBe(200);
+    expect((reminders.body as any).reminders).toHaveLength(1);
+
+    const notifs = await request("/api/notifications", owner);
+    expect((notifs.body as any).notifications).toHaveLength(1);
+    expect((notifs.body as any).notifications[0].type).toBe("reminder.due");
+    const payload = JSON.parse((notifs.body as any).notifications[0].payload_json);
+    expect(payload.title).toBe("Standup");
+
+    // dedup: a second reminders check does not fire another notification for the same event
+    const reminders2 = await request(`/api/households/${HID}/calendar?reminders=true`, owner);
+    expect(reminders2.status).toBe(200);
+    const notifs2 = await request("/api/notifications", owner);
+    expect((notifs2.body as any).notifications).toHaveLength(1);
+  });
+
+  test("notifications: invite acceptance notifies inviter (FR-002, FR-070)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const guest: TestUser = { sub: "guest", email: "g@example.com" };
+    await request("/api/me", owner);
+    const inv = await request(`/api/households/${HID}/invites`, owner, jsonInit("POST", { role: "member" }));
+    expect(inv.status).toBe(201);
+    const token = (inv.body as any).invite.id;
+    const acc = await request(`/api/invites/${token}/accept`, guest, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(acc.status).toBe(200);
+
+    const notifs = await request("/api/notifications", owner);
+    expect((notifs.body as any).notifications).toHaveLength(1);
+    expect((notifs.body as any).notifications[0].type).toBe("invite.accepted");
+    const payload = JSON.parse((notifs.body as any).notifications[0].payload_json);
+    expect(payload.user_id).toBe("guest");
+  });
+
+  test("notifications: expense split notifies split members (FR-020, FR-070)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories[0].id;
+    const exp = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: foodId }));
+    expect(exp.status).toBe(201);
+    const memberNotifs = await request("/api/notifications", member);
+    expect((memberNotifs.body as any).notifications).toHaveLength(1);
+    expect((memberNotifs.body as any).notifications[0].type).toBe("expense.split");
+    const ownerNotifs = await request("/api/notifications", owner);
+    expect((ownerNotifs.body as any).notifications).toHaveLength(0);
   });
 });
