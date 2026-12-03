@@ -1,8 +1,14 @@
 import { isSameOriginRequest } from "@freebuff/auth";
 import type { FreebuffUser } from "@freebuff/auth";
 
-import { TASK_COLUMNS, ensureDefaultHousehold } from "./db";
+import { TASK_COLUMNS, INVENTORY_COLUMNS, SHOPPING_COLUMNS, CALENDAR_COLUMNS, NOTIFICATION_COLUMNS, RECEIPT_COLUMNS, ensureDefaultHousehold } from "./db";
 import type { Db } from "./db";
+
+export interface FileStorage {
+  put(key: string, data: Uint8Array, contentType: string): Promise<void>;
+  get(key: string): Promise<{ body: Uint8Array; contentType?: string } | null>;
+  delete(key: string): Promise<void>;
+}
 
 interface Ctx {
   db: Db;
@@ -10,6 +16,7 @@ interface Ctx {
   origin: string;
   resendApiKey?: string;
   resendFrom?: string;
+  files?: FileStorage;
 }
 
 type Role = "owner" | "member" | "guest";
@@ -47,6 +54,42 @@ function isPriority(value: unknown): value is Priority {
 
 function isValidDate(value: unknown): value is string {
   return typeof value === "string" && !Number.isNaN(Date.parse(value));
+}
+
+// Computed low-stock / expiry flags shared by the inventory endpoints and the
+// shopping-list seeding path.
+function inventoryStatus(row: any): { low_stock: boolean; expiring: boolean; days_until_expiry: number | null } {
+  const threshold = row.low_stock_threshold;
+  const low_stock =
+    threshold !== null && threshold !== undefined && Number(row.quantity) <= Number(threshold);
+  let expiring = false;
+  let days_until_expiry: number | null = null;
+  if (row.expiry) {
+    const ms = Date.parse(row.expiry) - Date.now();
+    days_until_expiry = Math.ceil(ms / 86400000);
+    expiring = days_until_expiry <= 7 && days_until_expiry >= 0;
+  }
+  return { low_stock, expiring, days_until_expiry };
+}
+
+function enrichCalendar(row: any): any {
+  if (!row) return row;
+  const reminderDue =
+    !!row.remind_at && !row.reminded && !Number.isNaN(Date.parse(row.remind_at)) && Date.parse(row.remind_at) <= Date.now();
+  return { ...row, all_day: !!row.all_day, reminded: !!row.reminded, reminder_due: reminderDue };
+}
+
+function advanceEvent(start: string, end: string | null, recurrence: string): { start: string; end: string | null } | null {
+  const s = new Date(start);
+  if (Number.isNaN(s.getTime())) return null;
+  const duration = end ? Date.parse(end) - Date.parse(start) : 0;
+  if (recurrence === "daily") s.setUTCDate(s.getUTCDate() + 1);
+  else if (recurrence === "weekly") s.setUTCDate(s.getUTCDate() + 7);
+  else if (recurrence === "monthly") s.setUTCMonth(s.getUTCMonth() + 1);
+  else return null;
+  const newStart = s.toISOString();
+  const newEnd = end && duration >= 0 ? new Date(Date.parse(newStart) + duration).toISOString() : end;
+  return { start: newStart, end: newEnd };
 }
 
 function tzOffsetMs(tz: string, at: Date): number {
@@ -168,6 +211,10 @@ function isIsoDate(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(value));
 }
 
+function isValidDateOrDateTime(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && !Number.isNaN(Date.parse(value));
+}
+
 function isIsoMonth(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
@@ -229,6 +276,93 @@ function computeSplits(
   };
 }
 
+type ExpenseDraft = {
+  amount_cents: number;
+  category_id: number;
+  date: string;
+  payer_id: string;
+  split_method: SplitMethod;
+  notes: string | null;
+  splits: SplitRow[];
+};
+
+// A stored expense: the same fields as a draft, but read back from SQLite before validation.
+type ExpenseExisting = Omit<ExpenseDraft, "category_id" | "split_method" | "splits"> & {
+  category_id: number | null;
+  split_method: string;
+  splits: SplitRow[];
+};
+
+// Shared by create and update so an edited expense is validated exactly like a new one.
+async function resolveExpense(
+  db: Db,
+  householdId: string,
+  actorId: string,
+  body: any,
+  existing?: ExpenseExisting,
+): Promise<{ ok: true; draft: ExpenseDraft } | { ok: false; message: string }> {
+  const amount = body.amount_cents ?? existing?.amount_cents;
+  if (!isPositiveCents(amount)) return { ok: false, message: "amount_cents must be a positive integer" };
+  const date = body.date ?? existing?.date;
+  if (!isIsoDate(date)) return { ok: false, message: "date must be YYYY-MM-DD" };
+
+  await ensureCategories(db, householdId);
+  let categoryId = existing?.category_id ?? null;
+  if (body.category_id !== undefined && body.category_id !== null) {
+    const category = (await db
+      .prepare("SELECT id FROM categories WHERE id = ? AND household_id = ?")
+      .bind(body.category_id, householdId)
+      .first()) as any;
+    if (!category) return { ok: false, message: "unknown category_id" };
+    categoryId = category.id;
+  }
+  if (categoryId === null) {
+    const first = (await db
+      .prepare("SELECT id FROM categories WHERE household_id = ? ORDER BY is_default DESC, id LIMIT 1")
+      .bind(householdId)
+      .first()) as any;
+    categoryId = first.id;
+  }
+
+  const payerId =
+    typeof body.payer_id === "string" && body.payer_id.trim() ? body.payer_id.trim() : existing?.payer_id ?? actorId;
+  if (!(await getMembership(db, householdId, payerId))) {
+    return { ok: false, message: "payer_id must be a household member" };
+  }
+
+  const splitMethod = typeof body.split_method === "string" ? body.split_method : existing?.split_method ?? "equal";
+  if (!(SPLIT_METHODS as readonly string[]).includes(splitMethod)) {
+    return { ok: false, message: "split_method must be equal, percent, amount, or shares" };
+  }
+  const inputs: SplitInput[] = Array.isArray(body.splits)
+    ? (body.splits as any[]).map((s) => ({
+        user_id: typeof s?.user_id === "string" ? s.user_id : "",
+        value: typeof s?.value === "number" ? s.value : 0,
+      }))
+    : (existing?.splits || []).map((s) => ({ user_id: s.user_id, value: s.share_value }));
+  const memberRes = await db
+    .prepare("SELECT user_id FROM memberships WHERE household_id = ? AND active = 1")
+    .bind(householdId)
+    .all();
+  const memberIds = ((memberRes.results || []) as any[]).map((m) => m.user_id);
+  const computed = computeSplits(amount, splitMethod as SplitMethod, inputs, memberIds, payerId);
+  if (!computed.ok) return { ok: false, message: computed.message };
+
+  const notes = typeof body.notes === "string" ? body.notes.trim() || null : existing?.notes ?? null;
+  return {
+    ok: true,
+    draft: {
+      amount_cents: amount,
+      category_id: categoryId,
+      date,
+      payer_id: payerId,
+      split_method: splitMethod as SplitMethod,
+      notes,
+      splits: computed.splits,
+    },
+  };
+}
+
 const BUDGET_SELECT =
   "SELECT b.id, b.category_id, c.name AS category, b.month, b.limit_cents, COALESCE((SELECT SUM(e.amount_cents) FROM expenses e WHERE e.household_id = b.household_id AND e.category_id = b.category_id AND e.voided = 0 AND substr(e.date, 1, 7) = b.month), 0) AS spent_cents FROM budget_limits b JOIN categories c ON c.id = b.category_id";
 
@@ -239,6 +373,52 @@ function enrichBudget(row: any): any {
 async function budgetById(db: Db, householdId: string, id: number): Promise<any | null> {
   const row = await db.prepare(`${BUDGET_SELECT} WHERE b.id = ? AND b.household_id = ?`).bind(id, householdId).first();
   return row ? enrichBudget(row) : null;
+}
+
+const EXPENSE_COLUMNS =
+  "id, amount_cents, currency, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by, created_at";
+const SETTLEMENT_COLUMNS = "id, from_user_id, to_user_id, amount_cents, date, created_by, created_at";
+
+function logAudit(db: Db, householdId: string, actorId: string, action: string, target: string) {
+  return db
+    .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, ?, ?)")
+    .bind(householdId, actorId, action, target)
+    .run();
+}
+
+// Create an in-app notification for a user (FR-070). Best-effort: never throws.
+async function createNotification(
+  db: Db,
+  userId: string,
+  householdId: string | null,
+  type: string,
+  payload: unknown = {},
+): Promise<void> {
+  try {
+    await db
+      .prepare("INSERT INTO notifications (user_id, household_id, type, payload_json) VALUES (?, ?, ?, ?)")
+      .bind(userId, householdId, type, JSON.stringify(payload ?? {}))
+      .run();
+  } catch {
+    // Notifications are best-effort; never fail the primary operation.
+  }
+}
+
+const IN_MEMORY_FILES = new Map<string, { body: Uint8Array; contentType: string }>();
+
+function getFileStorage(ctx: Ctx): FileStorage {
+  if (ctx.files) return ctx.files;
+  return {
+    async put(key, data, contentType) {
+      IN_MEMORY_FILES.set(key, { body: data, contentType });
+    },
+    async get(key) {
+      return IN_MEMORY_FILES.get(key) ?? null;
+    },
+    async delete(key) {
+      IN_MEMORY_FILES.delete(key);
+    },
+  };
 }
 
 export async function handle(request: Request, ctx: Ctx): Promise<Response> {
@@ -328,11 +508,10 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     const user = await getUser();
     if (!user) return unauthorized();
     const hid = decodeURIComponent(householdMatch[1]);
-    const me = await getMembership(db, hid, user.sub);
-    if (!me) return forbidden();
 
     if (method === "PATCH") {
-      if (me.role !== "owner") return forbidden();
+      const me = await getMembership(db, hid, user.sub);
+      if (!me || me.role !== "owner") return forbidden();
       const body = await parseBody(request);
       const sets: string[] = [];
       const params: any[] = [];
@@ -359,10 +538,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       if (sets.length === 0) return validation("no supported fields to update");
       params.push(hid);
       await db.prepare(`UPDATE households SET ${sets.join(", ")} WHERE id = ?`).bind(...params).run();
-      await db
-        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'settings.update', ?)")
-        .bind(hid, user.sub, sets.join(","))
-        .run();
+      await logAudit(db, hid, user.sub, "settings.update", sets.join(","));
       const row = await db
         .prepare("SELECT id, name, currency, timezone, week_start FROM households WHERE id = ?")
         .bind(hid)
@@ -372,9 +548,20 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
     if (method === "GET" && url.searchParams.get("export") !== null) {
       const fmt = url.searchParams.get("format") || "json";
-      const hrow = await db.prepare("SELECT id, name, currency, timezone, week_start FROM households WHERE id = ?").bind(hid).first();
-      const members = (await db.prepare("SELECT user_id, role, joined_at, active FROM memberships WHERE household_id = ?").bind(hid).all()).results || [];
-      const tasks = (await db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE household_id = ? ORDER BY id`).bind(hid).all()).results || [];
+      const [hrow, membersRes, tasksRes, expensesRes, inventoryRes, calendarRes] = await Promise.all([
+        db.prepare("SELECT id, name, currency, timezone, week_start FROM households WHERE id = ?").bind(hid).first(),
+        db.prepare("SELECT user_id, role, joined_at, active FROM memberships WHERE household_id = ?").bind(hid).all(),
+        db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE household_id = ? ORDER BY id`).bind(hid).all(),
+        db.prepare(`SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? ORDER BY id`).bind(hid).all(),
+        db.prepare(`SELECT ${INVENTORY_COLUMNS} FROM inventory_items WHERE household_id = ? ORDER BY id`).bind(hid).all(),
+        db.prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE household_id = ? ORDER BY id`).bind(hid).all(),
+      ]);
+      const members = (membersRes.results || []) as any[];
+      if (!members.some((m) => m.user_id === user.sub && m.active)) return forbidden();
+      const tasks = (tasksRes.results || []) as any[];
+      const expenses = (expensesRes.results || []) as any[];
+      const inventory = (inventoryRes.results || []) as any[];
+      const calendar = (calendarRes.results || []) as any[];
       if (fmt === "csv") {
         const cols = TASK_COLUMNS.split(", ");
         const lines = [cols.join(",")];
@@ -386,7 +573,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
           headers: { "Content-Type": "text/csv", ...PRIVATE },
         });
       }
-      return json({ household: hrow, members, tasks }, 200, PRIVATE);
+      return json({ household: hrow, members, tasks, expenses, inventory, calendar }, 200, PRIVATE);
     }
 
     return notFound();
@@ -424,6 +611,9 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       .prepare("UPDATE invitations SET accepted_by = ?, accepted_at = datetime('now') WHERE id = ?")
       .bind(user.sub, token)
       .run();
+    if (invite.invited_by && invite.invited_by !== user.sub) {
+      await createNotification(db, invite.invited_by, invite.household_id, "invite.accepted", { user_id: user.sub, role });
+    }
     return json({ membership: { household_id: invite.household_id, role } }, 200, PRIVATE);
   }
 
@@ -463,10 +653,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .prepare("UPDATE memberships SET role = ? WHERE household_id = ? AND user_id = ? AND active = 1")
         .bind(body.role, hid, targetId)
         .run();
-      await db
-        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'role.change', ?)")
-        .bind(hid, user.sub, `${targetId}:${body.role}`)
-        .run();
+      await logAudit(db, hid, user.sub, "role.change", `${targetId}:${body.role}`);
       return json({ member: { user_id: targetId, role: body.role } }, 200, PRIVATE);
     }
 
@@ -485,10 +672,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .prepare("UPDATE memberships SET active = 0 WHERE household_id = ? AND user_id = ?")
         .bind(hid, targetId)
         .run();
-      await db
-        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'member.remove', ?)")
-        .bind(hid, user.sub, targetId)
-        .run();
+      await logAudit(db, hid, user.sub, "member.remove", targetId);
       return new Response(null, { status: 204 });
     }
 
@@ -518,10 +702,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       .prepare("SELECT id, household_id, email, role, expires_at FROM invitations WHERE id = ?")
       .bind(token)
       .first();
-    await db
-      .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'invite.create', ?)")
-      .bind(hid, user.sub, `${role}:${email ?? ""}`)
-      .run();
+    await logAudit(db, hid, user.sub, "invite.create", `${role}:${email ?? ""}`);
     // Best-effort email delivery; the token link remains the fallback.
     if (resendApiKey && email) {
       const inviteUrl = `${origin}/?invite=${encodeURIComponent(token)}`;
@@ -542,13 +723,23 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     const hid = decodeURIComponent(tasksMatch[1]);
     const taskId = tasksMatch[2];
 
-    const mem = await getMembership(db, hid, user.sub);
-    if (!mem) return forbidden();
-    if (WRITE_METHODS.has(method) && mem.role === "guest") return forbidden();
+    const isReadList = method === "GET" && !taskId;
+    let mem: { role: string } | null = null;
+    if (!isReadList) {
+      mem = await getMembership(db, hid, user.sub);
+      if (!mem) return forbidden();
+      if (mem.role === "guest") return forbidden();
+    }
 
     if (method === "GET" && !taskId) {
       const where = ["household_id = ?"];
       const params: any[] = [hid];
+
+      const membership = await db
+        .prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1")
+        .bind(hid, user.sub)
+        .first();
+      if (!membership) return forbidden();
 
       const assignee = url.searchParams.get("assignee");
       if (assignee === "unassigned") {
@@ -633,6 +824,9 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         )
         .bind(hid, body.title.trim(), description, assignee.value, due, priority, recurrence, user.sub)
         .run();
+      if (assignee.value && assignee.value !== user.sub) {
+        await createNotification(db, assignee.value, hid, "task.assigned", { task_id: info.meta.last_row_id, title: body.title.trim() });
+      }
       const row = await db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`).bind(info.meta.last_row_id).first();
       return json({ task: row }, 201, PRIVATE);
     }
@@ -666,6 +860,9 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         if (!assignee.ok) return validation("assignee_id must be a household member");
         sets.push("assignee_id = ?");
         params.push(assignee.value);
+        if (assignee.value && assignee.value !== user.sub) {
+          await createNotification(db, assignee.value, hid, "task.assigned", { task_id: Number(taskId), title: (existing as any).title });
+        }
       }
 
       if (body.due_at !== undefined) {
@@ -752,7 +949,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     }
 
     if (method === "POST") {
-      if (mem.role === "guest") return forbidden();
+      if (!mem || mem.role === "guest") return forbidden();
       const body = await parseBody(request);
       const name = typeof body.name === "string" ? body.name.trim() : "";
       if (!name) return validation("name required");
@@ -881,12 +1078,113 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
     const res = await db
       .prepare(
-        "SELECT m.user_id, COALESCE((SELECT SUM(e.amount_cents) FROM expenses e WHERE e.household_id = m.household_id AND e.payer_id = m.user_id AND e.voided = 0), 0) AS paid_cents, COALESCE((SELECT SUM(s.amount_cents) FROM expense_splits s JOIN expenses e ON e.id = s.expense_id WHERE e.household_id = m.household_id AND e.voided = 0 AND s.user_id = m.user_id), 0) AS owed_cents FROM memberships m WHERE m.household_id = ? AND m.active = 1 ORDER BY m.joined_at, m.user_id",
+        "SELECT m.user_id, COALESCE((SELECT SUM(e.amount_cents) FROM expenses e WHERE e.household_id = m.household_id AND e.payer_id = m.user_id AND e.voided = 0), 0) + COALESCE((SELECT SUM(p.amount_cents) FROM settlements p WHERE p.household_id = m.household_id AND p.from_user_id = m.user_id), 0) AS paid_cents, COALESCE((SELECT SUM(s.amount_cents) FROM expense_splits s JOIN expenses e ON e.id = s.expense_id WHERE e.household_id = m.household_id AND e.voided = 0 AND s.user_id = m.user_id), 0) + COALESCE((SELECT SUM(p.amount_cents) FROM settlements p WHERE p.household_id = m.household_id AND p.to_user_id = m.user_id), 0) AS owed_cents FROM memberships m WHERE m.household_id = ? AND m.active = 1 ORDER BY m.joined_at, m.user_id",
       )
       .bind(hid)
       .all();
     const balances = ((res.results || []) as any[]).map((r) => ({ ...r, net_cents: r.paid_cents - r.owed_cents }));
     return json({ balances }, 200, PRIVATE);
+  }
+
+  // /api/households/:hid/settlements(/:id) — a recorded payment between members (FR-025)
+  const settlementsMatch = path.match(/^\/api\/households\/([^/]+)\/settlements(?:\/(\d+))?$/);
+  if (settlementsMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(settlementsMatch[1]);
+    const settlementId = settlementsMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+
+    if (method === "GET" && !settlementId) {
+      const res = await db
+        .prepare(`SELECT ${SETTLEMENT_COLUMNS} FROM settlements WHERE household_id = ? ORDER BY date DESC, id DESC`)
+        .bind(hid)
+        .all();
+      return json({ settlements: res.results || [] }, 200, PRIVATE);
+    }
+
+    if (method === "POST" && !settlementId) {
+      if (mem.role === "guest") return forbidden();
+      const body = await parseBody(request);
+      const amount = body.amount_cents;
+      if (!isPositiveCents(amount)) return validation("amount_cents must be a positive integer");
+      if (!isIsoDate(body.date)) return validation("date must be YYYY-MM-DD");
+      const fromId = typeof body.from_user_id === "string" ? body.from_user_id.trim() : "";
+      const toId = typeof body.to_user_id === "string" ? body.to_user_id.trim() : "";
+      if (!fromId || !toId) return validation("from_user_id and to_user_id are required");
+      if (fromId === toId) return validation("a settlement needs two different members");
+      if (!(await getMembership(db, hid, fromId))) return validation("from_user_id must be a household member");
+      if (!(await getMembership(db, hid, toId))) return validation("to_user_id must be a household member");
+      const info = await db
+        .prepare("INSERT INTO settlements (household_id, from_user_id, to_user_id, amount_cents, date, created_by) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(hid, fromId, toId, amount, body.date, user.sub)
+        .run();
+      await logAudit(db, hid, user.sub, "settlement.create", String(info.meta.last_row_id));
+      const row = await db.prepare(`SELECT ${SETTLEMENT_COLUMNS} FROM settlements WHERE id = ?`).bind(info.meta.last_row_id).first();
+      return json({ settlement: row }, 201, PRIVATE);
+    }
+
+    if (method === "DELETE" && settlementId) {
+      const existing = (await db
+        .prepare("SELECT id, created_by FROM settlements WHERE id = ? AND household_id = ?")
+        .bind(settlementId, hid)
+        .first()) as any;
+      if (!existing) return notFound();
+      if (mem.role !== "owner" && existing.created_by !== user.sub) return forbidden();
+      await db.prepare("DELETE FROM settlements WHERE id = ? AND household_id = ?").bind(settlementId, hid).run();
+      await logAudit(db, hid, user.sub, "settlement.delete", String(settlementId));
+      return new Response(null, { status: 204 });
+    }
+
+    return notFound();
+  }
+
+  // /api/households/:hid/expenses/:id/advance (recurring bills, FR-023)
+  const expenseAdvanceMatch = path.match(/^\/api\/households\/([^/]+)\/expenses\/(\d+)\/advance$/);
+  if (expenseAdvanceMatch && method === "POST") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(expenseAdvanceMatch[1]);
+    const expenseId = expenseAdvanceMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+    if (mem.role === "guest") return forbidden();
+    const existing = (await db
+      .prepare(`SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = ? AND household_id = ?`)
+      .bind(expenseId, hid)
+      .first()) as any;
+    if (!existing) return notFound();
+    if (!existing.recurrence || existing.recurrence === "none") return validation("expense is not recurring");
+    const rawNext = advanceDue(existing.date, existing.recurrence as Recurrence);
+    if (!rawNext) return validation("invalid recurrence");
+    const next = /^\d{4}-\d{2}-\d{2}$/.test(existing.date) ? rawNext.slice(0, 10) : rawNext;
+    const info = await db
+      .prepare(
+        "INSERT INTO expenses (household_id, amount_cents, currency, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+      )
+      .bind(
+        hid,
+        existing.amount_cents,
+        existing.currency,
+        existing.category_id,
+        next,
+        existing.payer_id,
+        existing.split_method,
+        existing.notes,
+        existing.recurrence,
+        existing.remind_at ? (/^\d{4}-\d{2}-\d{2}$/.test(existing.remind_at) ? advanceDue(existing.remind_at, existing.recurrence as Recurrence)?.slice(0, 10) ?? existing.remind_at : advanceDue(existing.remind_at, existing.recurrence as Recurrence)) : null,
+        user.sub,
+      )
+      .run();
+    // copy splits
+    const splitRes = await db.prepare("SELECT user_id, share_value, amount_cents FROM expense_splits WHERE expense_id = ?").bind(expenseId).all();
+    for (const s of (splitRes.results || []) as any[]) {
+      await db.prepare("INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)").bind(info.meta.last_row_id, s.user_id, s.share_value, s.amount_cents).run();
+    }
+    const row = (await db.prepare(`SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = ?`).bind(info.meta.last_row_id).first()) as any;
+    const splits = (await db.prepare("SELECT user_id, share_value, amount_cents FROM expense_splits WHERE expense_id = ?").bind(info.meta.last_row_id).all()).results || [];
+    return json({ expense: { ...row, splits } }, 201, PRIVATE);
   }
 
   // /api/households/:hid/expenses(/:id)
@@ -896,23 +1194,32 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (!user) return unauthorized();
     const hid = decodeURIComponent(expensesMatch[1]);
     const expenseId = expensesMatch[2];
-    const mem = await getMembership(db, hid, user.sub);
-    if (!mem) return forbidden();
+    const isReadList = method === "GET" && !expenseId;
+    let mem: { role: string } | null = null;
+    if (!isReadList) {
+      mem = await getMembership(db, hid, user.sub);
+      if (!mem) return forbidden();
+    }
 
     if (method === "GET" && !expenseId) {
-      const res = await db
-        .prepare(
-          "SELECT id, amount_cents, currency, category_id, date, payer_id, split_method, notes, created_by, created_at FROM expenses WHERE household_id = ? AND voided = 0 ORDER BY date DESC, id DESC",
-        )
-        .bind(hid)
-        .all();
-      const expenses = (res.results || []) as any[];
-      const splitRes = await db
-        .prepare(
-          "SELECT s.expense_id, s.user_id, s.share_value, s.amount_cents FROM expense_splits s JOIN expenses e ON e.id = s.expense_id WHERE e.household_id = ? AND e.voided = 0 ORDER BY s.expense_id, s.user_id",
-        )
-        .bind(hid)
-        .all();
+      const [membership, expenseRes, splitRes, receiptRes] = await Promise.all([
+        db.prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1").bind(hid, user.sub).first(),
+        db
+          .prepare(
+            `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? AND voided = 0 ORDER BY date DESC, id DESC`,
+          )
+          .bind(hid)
+          .all(),
+        db
+          .prepare(
+            "SELECT s.expense_id, s.user_id, s.share_value, s.amount_cents FROM expense_splits s JOIN expenses e ON e.id = s.expense_id WHERE e.household_id = ? AND e.voided = 0 ORDER BY s.expense_id, s.user_id",
+          )
+          .bind(hid)
+          .all(),
+        db.prepare(`SELECT ${RECEIPT_COLUMNS} FROM receipts WHERE household_id = ? ORDER BY id`).bind(hid).all(),
+      ]);
+      if (!membership) return forbidden();
+      const expenses = (expenseRes.results || []) as any[];
       const splitsByExpense = new Map<number, SplitRow[]>();
       for (const s of (splitRes.results || []) as any[]) {
         const list = splitsByExpense.get(s.expense_id) || [];
@@ -920,95 +1227,772 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         splitsByExpense.set(s.expense_id, list);
       }
       for (const e of expenses) e.splits = splitsByExpense.get(e.id) || [];
+      const receiptsByExpense = new Map<number, any[]>();
+      for (const r of (receiptRes.results || []) as any[]) {
+        const list = receiptsByExpense.get(r.expense_id) || [];
+        list.push(r);
+        receiptsByExpense.set(r.expense_id, list);
+      }
+      for (const e of expenses) e.receipts = receiptsByExpense.get(e.id) || [];
       return json({ expenses }, 200, PRIVATE);
     }
 
     if (method === "POST" && !expenseId) {
-      if (mem.role === "guest") return forbidden();
+      if (!mem || mem.role === "guest") return forbidden();
       const body = await parseBody(request);
-      const amount = body.amount_cents;
-      if (!isPositiveCents(amount)) return validation("amount_cents must be a positive integer");
-      if (!isIsoDate(body.date)) return validation("date must be YYYY-MM-DD");
-
-      await ensureCategories(db, hid);
-      let categoryId: number;
-      if (body.category_id !== undefined && body.category_id !== null) {
-        const category = (await db
-          .prepare("SELECT id FROM categories WHERE id = ? AND household_id = ?")
-          .bind(body.category_id, hid)
-          .first()) as any;
-        if (!category) return validation("unknown category_id");
-        categoryId = category.id;
-      } else {
-        const first = (await db
-          .prepare("SELECT id FROM categories WHERE household_id = ? ORDER BY is_default DESC, id LIMIT 1")
-          .bind(hid)
-          .first()) as any;
-        categoryId = first.id;
+      const built = await resolveExpense(db, hid, user.sub, body);
+      if (!built.ok) return validation(built.message);
+      const draft = built.draft;
+      // Recurrence (FR-023): optional daily/weekly/monthly.
+      let recurrence: string | null = null;
+      if (body.recurrence !== undefined && body.recurrence !== null && body.recurrence !== "none") {
+        if (!isRecurrence(body.recurrence)) return validation("recurrence must be daily, weekly, monthly, or none");
+        recurrence = body.recurrence as string;
       }
-
-      const payerId = typeof body.payer_id === "string" && body.payer_id.trim() ? body.payer_id.trim() : user.sub;
-      if (!(await getMembership(db, hid, payerId))) return validation("payer_id must be a household member");
-
-      const splitMethod = typeof body.split_method === "string" ? body.split_method : "equal";
-      if (!(SPLIT_METHODS as readonly string[]).includes(splitMethod)) {
-        return validation("split_method must be equal, percent, amount, or shares");
+      let remindAt: string | null = null;
+      if (body.remind_at !== undefined && body.remind_at !== null) {
+        if (!isValidDateOrDateTime(body.remind_at)) return validation("remind_at must be a valid date/time");
+        remindAt = String(body.remind_at).trim();
       }
-      const inputs: SplitInput[] = Array.isArray(body.splits)
-        ? (body.splits as any[]).map((s) => ({
-            user_id: typeof s?.user_id === "string" ? s.user_id : "",
-            value: typeof s?.value === "number" ? s.value : 0,
-          }))
-        : [];
-      const memberRes = await db
-        .prepare("SELECT user_id FROM memberships WHERE household_id = ? AND active = 1")
-        .bind(hid)
-        .all();
-      const memberIds = ((memberRes.results || []) as any[]).map((m) => m.user_id);
-      const computed = computeSplits(amount, splitMethod as SplitMethod, inputs, memberIds, payerId);
-      if (!computed.ok) return validation(computed.message);
-
       const household = (await db.prepare("SELECT currency FROM households WHERE id = ?").bind(hid).first()) as any;
-      const notes = typeof body.notes === "string" && body.notes.trim() ? body.notes.trim() : null;
       const info = await db
         .prepare(
-          "INSERT INTO expenses (household_id, amount_cents, currency, category_id, date, payer_id, split_method, notes, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO expenses (household_id, amount_cents, currency, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
         )
-        .bind(hid, amount, household?.currency || "USD", categoryId, body.date, payerId, splitMethod, notes, user.sub)
+        .bind(
+          hid,
+          draft.amount_cents,
+          household?.currency || "USD",
+          draft.category_id,
+          draft.date,
+          draft.payer_id,
+          draft.split_method,
+          draft.notes,
+          recurrence,
+          remindAt,
+          user.sub,
+        )
         .run();
       const id = info.meta.last_row_id;
-      for (const split of computed.splits) {
+      for (const split of draft.splits) {
         await db
           .prepare("INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)")
           .bind(id, split.user_id, split.share_value, split.amount_cents)
           .run();
       }
-      await db
-        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'expense.create', ?)")
-        .bind(hid, user.sub, String(id))
-        .run();
+      await logAudit(db, hid, user.sub, "expense.create", String(id));
+      for (const split of draft.splits) {
+        if (split.user_id !== user.sub) {
+          await createNotification(db, split.user_id, hid, "expense.split", { expense_id: id, amount_cents: draft.amount_cents });
+        }
+      }
       const row = (await db
         .prepare(
-          "SELECT id, amount_cents, currency, category_id, date, payer_id, split_method, notes, created_by, created_at FROM expenses WHERE id = ?",
+          `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = ?`,
         )
         .bind(id)
         .first()) as any;
-      return json({ expense: { ...row, splits: computed.splits } }, 201, PRIVATE);
+      return json({ expense: { ...row, splits: draft.splits } }, 201, PRIVATE);
     }
 
-    if (method === "DELETE" && expenseId) {
+    if (method === "PATCH" && expenseId) {
+      if (!mem || mem.role === "guest") return forbidden();
+      const body = await parseBody(request);
       const existing = (await db
-        .prepare("SELECT id, created_by FROM expenses WHERE id = ? AND household_id = ?")
+        .prepare(
+          "SELECT id, amount_cents, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by FROM expenses WHERE id = ? AND household_id = ? AND voided = 0",
+        )
         .bind(expenseId, hid)
         .first()) as any;
       if (!existing) return notFound();
       if (mem.role !== "owner" && existing.created_by !== user.sub) return forbidden();
-      await db.prepare("DELETE FROM expense_splits WHERE expense_id = ?").bind(expenseId).run();
-      await db.prepare("DELETE FROM expenses WHERE id = ? AND household_id = ?").bind(expenseId, hid).run();
+      const splitRes = await db
+        .prepare("SELECT user_id, share_value, amount_cents FROM expense_splits WHERE expense_id = ?")
+        .bind(expenseId)
+        .all();
+      const built = await resolveExpense(db, hid, user.sub, body, {
+        ...existing,
+        splits: (splitRes.results || []) as SplitRow[],
+      });
+      if (!built.ok) return validation(built.message);
+      const draft = built.draft;
       await db
-        .prepare("INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, 'expense.delete', ?)")
-        .bind(hid, user.sub, String(expenseId))
+        .prepare(
+          "UPDATE expenses SET amount_cents = ?, category_id = ?, date = ?, payer_id = ?, split_method = ?, notes = ? WHERE id = ? AND household_id = ?",
+        )
+        .bind(draft.amount_cents, draft.category_id, draft.date, draft.payer_id, draft.split_method, draft.notes, expenseId, hid)
         .run();
+      // Recurrence / reminder fields (FR-023).
+      if (body.recurrence !== undefined) {
+        let rec: string | null = null;
+        if (body.recurrence !== null && body.recurrence !== "none") {
+          if (!isRecurrence(body.recurrence)) return validation("recurrence must be daily, weekly, monthly, or none");
+          rec = body.recurrence as string;
+        }
+        await db.prepare("UPDATE expenses SET recurrence = ? WHERE id = ? AND household_id = ?").bind(rec, expenseId, hid).run();
+      }
+      if (body.remind_at !== undefined) {
+        if (body.remind_at === null) {
+          await db.prepare("UPDATE expenses SET remind_at = NULL WHERE id = ? AND household_id = ?").bind(expenseId, hid).run();
+        } else if (isValidDateOrDateTime(body.remind_at)) {
+          await db.prepare("UPDATE expenses SET remind_at = ? WHERE id = ? AND household_id = ?").bind(String(body.remind_at).trim(), expenseId, hid).run();
+        } else {
+          return validation("remind_at must be a valid date/time");
+        }
+      }
+      if (body.reminded !== undefined) {
+        await db.prepare("UPDATE expenses SET reminded = ? WHERE id = ? AND household_id = ?").bind(body.reminded === true ? 1 : 0, expenseId, hid).run();
+      }
+      await db.prepare("DELETE FROM expense_splits WHERE expense_id = ?").bind(expenseId).run();
+      for (const split of draft.splits) {
+        await db
+          .prepare("INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)")
+          .bind(expenseId, split.user_id, split.share_value, split.amount_cents)
+          .run();
+      }
+      await logAudit(db, hid, user.sub, "expense.update", String(expenseId));
+      const row = (await db
+        .prepare(
+          `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = ?`,
+        )
+        .bind(expenseId)
+        .first()) as any;
+      return json({ expense: { ...row, splits: draft.splits } }, 200, PRIVATE);
+    }
+
+    if (method === "DELETE" && expenseId) {
+      const mem = await getMembership(db, hid, user.sub);
+      if (!mem) return forbidden();
+      const existing = (await db
+        .prepare("SELECT id, created_by FROM expenses WHERE id = ? AND household_id = ? AND voided = 0")
+        .bind(expenseId, hid)
+        .first()) as any;
+      if (!existing) return notFound();
+      if (mem.role !== "owner" && existing.created_by !== user.sub) return forbidden();
+      // Soft void: the row and its splits stay for reports and audit (FR-024, NFR-009).
+      await db.prepare("UPDATE expenses SET voided = 1 WHERE id = ? AND household_id = ?").bind(expenseId, hid).run();
+      await logAudit(db, hid, user.sub, "expense.void", String(expenseId));
+      return new Response(null, { status: 204 });
+    }
+
+    return notFound();
+  }
+
+  // /api/households/:hid/inventory(/:id)
+  const inventoryMatch = path.match(/^\/api\/households\/([^/]+)\/inventory(?:\/(\d+))?$/);
+  if (inventoryMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(inventoryMatch[1]);
+    const itemId = inventoryMatch[2];
+    const isReadList = method === "GET" && !itemId;
+    let mem: { role: string } | null = null;
+    if (!isReadList) {
+      mem = await getMembership(db, hid, user.sub);
+      if (!mem) return forbidden();
+    }
+
+    const enrichItem = (row: any): any => {
+      const { low_stock, expiring, days_until_expiry } = inventoryStatus(row);
+      return { ...row, low_stock, expiring, days_until_expiry };
+    };
+
+    if (method === "GET" && !itemId) {
+      const location = url.searchParams.get("location");
+      const lowStockOnly = url.searchParams.get("low_stock") === "true";
+      const expiringDaysRaw = url.searchParams.get("expiring");
+      const expiringDays = expiringDaysRaw === null ? null : Number(expiringDaysRaw);
+      const [membership, itemRes] = await Promise.all([
+        db.prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1").bind(hid, user.sub).first(),
+        db.prepare(`SELECT ${INVENTORY_COLUMNS} FROM inventory_items WHERE household_id = ? ORDER BY name, id`).bind(hid).all(),
+      ]);
+      if (!membership) return forbidden();
+      const res = itemRes;
+      let items = ((res.results || []) as any[]).map(enrichItem);
+      if (location) items = items.filter((i) => i.location === location);
+      if (lowStockOnly) items = items.filter((i) => i.low_stock);
+      if (expiringDays !== null && !Number.isNaN(expiringDays)) {
+        items = items.filter((i) => i.days_until_expiry !== null && i.days_until_expiry >= 0 && i.days_until_expiry <= expiringDays);
+      }
+      return json({ items }, 200, PRIVATE);
+    }
+
+    if (method === "POST" && !itemId) {
+      if (mem.role === "guest") return forbidden();
+      const body = await parseBody(request);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (!name) return validation("name required");
+      const quantity = body.quantity === undefined ? 0 : body.quantity;
+      if (typeof quantity !== "number" || !Number.isFinite(quantity) || quantity < 0) return validation("quantity must be >= 0");
+      const unit = typeof body.unit === "string" ? body.unit.trim() : "";
+      if (!unit) return validation("unit required");
+      const location = typeof body.location === "string" && body.location.trim() ? body.location.trim() : null;
+      let expiry: string | null = null;
+      if (body.expiry !== undefined && body.expiry !== null) {
+        if (!isIsoDate(body.expiry)) return validation("expiry must be YYYY-MM-DD");
+        expiry = body.expiry;
+      }
+      let threshold: number | null = null;
+      if (body.low_stock_threshold !== undefined && body.low_stock_threshold !== null) {
+        if (typeof body.low_stock_threshold !== "number" || !Number.isFinite(body.low_stock_threshold) || body.low_stock_threshold < 0) {
+          return validation("low_stock_threshold must be >= 0");
+        }
+        threshold = body.low_stock_threshold;
+      }
+      const info = await db
+        .prepare(
+          "INSERT INTO inventory_items (household_id, name, quantity, unit, location, expiry, low_stock_threshold, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(hid, name, quantity, unit, location, expiry, threshold, user.sub)
+        .run();
+      const row = await db
+        .prepare(`SELECT ${INVENTORY_COLUMNS} FROM inventory_items WHERE id = ?`)
+        .bind(info.meta.last_row_id)
+        .first();
+      const item = enrichItem(row);
+      if (item.low_stock) await createNotification(db, user.sub, hid, "inventory.low_stock", { item_id: item.id, name: item.name });
+      return json({ item }, 201, PRIVATE);
+    }
+
+    if (method === "PATCH" && itemId) {
+      if (!mem || mem.role === "guest") return forbidden();
+      const existing = await db
+        .prepare("SELECT id FROM inventory_items WHERE id = ? AND household_id = ?")
+        .bind(itemId, hid)
+        .first();
+      if (!existing) return notFound();
+      const body = await parseBody(request);
+      const sets: string[] = [];
+      const params: any[] = [];
+      if (body.name !== undefined) {
+        if (typeof body.name !== "string" || !body.name.trim()) return validation("name required");
+        sets.push("name = ?");
+        params.push(body.name.trim());
+      }
+      if (body.quantity !== undefined) {
+        if (typeof body.quantity !== "number" || !Number.isFinite(body.quantity) || body.quantity < 0) return validation("quantity must be >= 0");
+        sets.push("quantity = ?");
+        params.push(body.quantity);
+      }
+      if (body.unit !== undefined) {
+        if (typeof body.unit !== "string" || !body.unit.trim()) return validation("unit required");
+        sets.push("unit = ?");
+        params.push(body.unit.trim());
+      }
+      if (body.location !== undefined) {
+        sets.push("location = ?");
+        params.push(typeof body.location === "string" && body.location.trim() ? body.location.trim() : null);
+      }
+      if (body.expiry !== undefined) {
+        if (body.expiry === null) {
+          sets.push("expiry = ?");
+          params.push(null);
+        } else if (isIsoDate(body.expiry)) {
+          sets.push("expiry = ?");
+          params.push(body.expiry);
+        } else {
+          return validation("expiry must be YYYY-MM-DD");
+        }
+      }
+      if (body.low_stock_threshold !== undefined) {
+        if (body.low_stock_threshold === null) {
+          sets.push("low_stock_threshold = ?");
+          params.push(null);
+        } else if (typeof body.low_stock_threshold === "number" && Number.isFinite(body.low_stock_threshold) && body.low_stock_threshold >= 0) {
+          sets.push("low_stock_threshold = ?");
+          params.push(body.low_stock_threshold);
+        } else {
+          return validation("low_stock_threshold must be >= 0");
+        }
+      }
+      if (sets.length === 0) return validation("no supported fields to update");
+      sets.push("updated_at = datetime('now')");
+      params.push(itemId, hid);
+      await db.prepare(`UPDATE inventory_items SET ${sets.join(", ")} WHERE id = ? AND household_id = ?`).bind(...params).run();
+      const row = await db
+        .prepare(`SELECT ${INVENTORY_COLUMNS} FROM inventory_items WHERE id = ?`)
+        .bind(itemId)
+        .first();
+      const item = enrichItem(row);
+      if (item.low_stock) await createNotification(db, user.sub, hid, "inventory.low_stock", { item_id: item.id, name: item.name });
+      return json({ item }, 200, PRIVATE);
+    }
+
+    if (method === "DELETE" && itemId) {
+      if (!mem || mem.role === "guest") return forbidden();
+      const existing = await db
+        .prepare("SELECT id FROM inventory_items WHERE id = ? AND household_id = ?")
+        .bind(itemId, hid)
+        .first();
+      if (!existing) return notFound();
+      await db.prepare("DELETE FROM inventory_items WHERE id = ? AND household_id = ?").bind(itemId, hid).run();
+      return new Response(null, { status: 204 });
+    }
+
+    return notFound();
+  }
+
+  // /api/households/:hid/shopping-list(/:id)
+  const shoppingMatch = path.match(/^\/api\/households\/([^/]+)\/shopping-list(?:\/(\d+))?$/);
+  if (shoppingMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(shoppingMatch[1]);
+    const listId = shoppingMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+
+    if (method === "GET" && !listId) {
+      const checkedParam = url.searchParams.get("checked");
+      const where = ["household_id = ?"];
+      const params: any[] = [hid];
+      if (checkedParam === "true") { where.push("checked = 1"); }
+      else if (checkedParam === "false") { where.push("checked = 0"); }
+      const res = await db
+        .prepare(`SELECT ${SHOPPING_COLUMNS} FROM shopping_list_items WHERE ${where.join(" AND ")} ORDER BY checked, id`)
+        .bind(...params)
+        .all();
+      return json({ items: res.results || [] }, 200, PRIVATE);
+    }
+
+    if (method === "POST" && !listId) {
+      if (mem.role === "guest") return forbidden();
+      const body = await parseBody(request);
+      if (body.from_low_stock === true) {
+        // Seed unchecked entries from low-stock / expiring inventory items.
+        const invRes = await db
+          .prepare("SELECT id, name, quantity, unit, low_stock_threshold, expiry FROM inventory_items WHERE household_id = ?")
+          .bind(hid)
+          .all();
+        const candidates = ((invRes.results || []) as any[]).filter((row) => {
+          const status = inventoryStatus(row);
+          return status.low_stock || status.expiring;
+        });
+        const existingRes = await db
+          .prepare("SELECT source_item_id FROM shopping_list_items WHERE household_id = ? AND checked = 0")
+          .bind(hid)
+          .all();
+        const existingSources = new Set(((existingRes.results || []) as any[]).map((r) => r.source_item_id));
+        const created: any[] = [];
+        for (const c of candidates) {
+          if (existingSources.has(c.id)) continue;
+          const info = await db
+            .prepare("INSERT INTO shopping_list_items (household_id, name, quantity, unit, source_item_id, created_by) VALUES (?, ?, ?, ?, ?, ?)")
+            .bind(hid, c.name, c.quantity, c.unit, c.id, user.sub)
+            .run();
+          const row = await db
+            .prepare(`SELECT ${SHOPPING_COLUMNS} FROM shopping_list_items WHERE id = ?`)
+            .bind(info.meta.last_row_id)
+            .first();
+          created.push(row);
+        }
+        return json({ items: created }, 201, PRIVATE);
+      }
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (!name) return validation("name required");
+      let quantity: number | null = null;
+      if (body.quantity !== undefined && body.quantity !== null) {
+        if (typeof body.quantity !== "number" || !Number.isFinite(body.quantity) || body.quantity < 0) return validation("quantity must be >= 0");
+        quantity = body.quantity;
+      }
+      const unit = typeof body.unit === "string" && body.unit.trim() ? body.unit.trim() : null;
+      const info = await db
+        .prepare("INSERT INTO shopping_list_items (household_id, name, quantity, unit, created_by) VALUES (?, ?, ?, ?, ?)")
+        .bind(hid, name, quantity, unit, user.sub)
+        .run();
+      const row = await db
+        .prepare(`SELECT ${SHOPPING_COLUMNS} FROM shopping_list_items WHERE id = ?`)
+        .bind(info.meta.last_row_id)
+        .first();
+      return json({ item: row }, 201, PRIVATE);
+    }
+
+    if (method === "PATCH" && listId) {
+      if (mem.role === "guest") return forbidden();
+      const existing = await db
+        .prepare("SELECT id FROM shopping_list_items WHERE id = ? AND household_id = ?")
+        .bind(listId, hid)
+        .first();
+      if (!existing) return notFound();
+      const body = await parseBody(request);
+      const sets: string[] = [];
+      const params: any[] = [];
+      if (body.name !== undefined) {
+        if (typeof body.name !== "string" || !body.name.trim()) return validation("name required");
+        sets.push("name = ?");
+        params.push(body.name.trim());
+      }
+      if (body.quantity !== undefined) {
+        if (body.quantity === null) {
+          sets.push("quantity = ?");
+          params.push(null);
+        } else if (typeof body.quantity === "number" && Number.isFinite(body.quantity) && body.quantity >= 0) {
+          sets.push("quantity = ?");
+          params.push(body.quantity);
+        } else {
+          return validation("quantity must be >= 0");
+        }
+      }
+      if (body.unit !== undefined) {
+        sets.push("unit = ?");
+        params.push(typeof body.unit === "string" && body.unit.trim() ? body.unit.trim() : null);
+      }
+      if (body.checked !== undefined) {
+        if (typeof body.checked !== "boolean") return validation("checked must be boolean");
+        sets.push("checked = ?");
+        params.push(body.checked ? 1 : 0);
+        if (body.checked) {
+          sets.push("checked_at = datetime('now')", "checked_by = ?");
+          params.push(user.sub);
+        } else {
+          sets.push("checked_at = NULL", "checked_by = NULL");
+        }
+      }
+      if (sets.length === 0) return validation("no supported fields to update");
+      params.push(listId, hid);
+      await db.prepare(`UPDATE shopping_list_items SET ${sets.join(", ")} WHERE id = ? AND household_id = ?`).bind(...params).run();
+      const row = await db
+        .prepare(`SELECT ${SHOPPING_COLUMNS} FROM shopping_list_items WHERE id = ?`)
+        .bind(listId)
+        .first();
+      return json({ item: row }, 200, PRIVATE);
+    }
+
+    if (method === "DELETE" && listId) {
+      if (mem.role === "guest") return forbidden();
+      const existing = await db
+        .prepare("SELECT id FROM shopping_list_items WHERE id = ? AND household_id = ?")
+        .bind(listId, hid)
+        .first();
+      if (!existing) return notFound();
+      await db.prepare("DELETE FROM shopping_list_items WHERE id = ? AND household_id = ?").bind(listId, hid).run();
+      return new Response(null, { status: 204 });
+    }
+
+    return notFound();
+  }
+
+  // /api/households/:hid/calendar(/:id) and /.../calendar/:id/advance
+  const calendarAdvanceMatch = path.match(/^\/api\/households\/([^/]+)\/calendar\/(\d+)\/advance$/);
+  if (calendarAdvanceMatch && method === "POST") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(calendarAdvanceMatch[1]);
+    const eventId = calendarAdvanceMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+    if (mem.role === "guest") return forbidden();
+    const existing = (await db
+      .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE id = ? AND household_id = ?`)
+      .bind(eventId, hid)
+      .first()) as any;
+    if (!existing) return notFound();
+    if (!existing.recurrence || existing.recurrence === "none") return validation("event is not recurring");
+    const next = advanceEvent(existing.start_at, existing.end_at, existing.recurrence);
+    if (!next) return validation("invalid recurrence");
+    const info = await db
+      .prepare(
+        "INSERT INTO calendar_events (household_id, title, description, start_at, end_at, all_day, recurrence, remind_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(
+        hid,
+        existing.title,
+        existing.description,
+        next.start,
+        next.end,
+        existing.all_day,
+        existing.recurrence,
+        existing.remind_at ? advanceEvent(existing.remind_at, null, existing.recurrence)?.start ?? existing.remind_at : null,
+        user.sub,
+      )
+      .run();
+    const row = await db
+      .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE id = ?`)
+      .bind(info.meta.last_row_id)
+      .first();
+    return json({ event: enrichCalendar(row) }, 201, PRIVATE);
+  }
+
+  const calendarMatch = path.match(/^\/api\/households\/([^/]+)\/calendar(?:\/(\d+))?$/);
+  if (calendarMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(calendarMatch[1]);
+    const eventId = calendarMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+
+    // Reminders due now (in-app) — must be checked before the generic list.
+    if (method === "GET" && url.searchParams.get("reminders") === "true") {
+      const res = await db
+        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE household_id = ? AND remind_at IS NOT NULL AND reminded = 0 ORDER BY remind_at, id`)
+        .bind(hid)
+        .all();
+      const now = Date.now();
+      const dueRows = ((res.results || []) as any[]).filter((r) => !Number.isNaN(Date.parse(r.remind_at)) && Date.parse(r.remind_at) <= now);
+      for (const r of dueRows) {
+        await createNotification(db, user.sub, hid, "reminder.due", { event_id: r.id, title: r.title, remind_at: r.remind_at });
+      }
+      const due = dueRows.map(enrichCalendar);
+      return json({ reminders: due }, 200, PRIVATE);
+    }
+
+    if (method === "GET" && !eventId) {
+      const from = url.searchParams.get("from");
+      const to = url.searchParams.get("to");
+      const where = ["household_id = ?"];
+      const params: any[] = [hid];
+      if (from) { where.push("start_at >= ?"); params.push(from); }
+      if (to) { where.push("start_at <= ?"); params.push(to); }
+      const res = await db
+        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE ${where.join(" AND ")} ORDER BY start_at, id`)
+        .bind(...params)
+        .all();
+      return json({ events: ((res.results || []) as any[]).map(enrichCalendar) }, 200, PRIVATE);
+    }
+
+    if (method === "POST" && !eventId) {
+      if (mem.role === "guest") return forbidden();
+      const body = await parseBody(request);
+      const title = typeof body.title === "string" ? body.title.trim() : "";
+      if (!title) return validation("title required");
+      if (!isValidDateOrDateTime(body.start_at)) return validation("start_at must be a valid date/time");
+      const startAt = String(body.start_at).trim();
+      let endAt: string | null = null;
+      if (body.end_at !== undefined && body.end_at !== null) {
+        if (!isValidDateOrDateTime(body.end_at)) return validation("end_at must be a valid date/time");
+        endAt = String(body.end_at).trim();
+      }
+      const allDay = body.all_day === true ? 1 : 0;
+      let recurrence: string | null = null;
+      if (body.recurrence !== undefined && body.recurrence !== null && body.recurrence !== "none") {
+        if (!isRecurrence(body.recurrence)) return validation("recurrence must be daily, weekly, or monthly");
+        recurrence = body.recurrence as string;
+      }
+      let remindAt: string | null = null;
+      if (body.remind_at !== undefined && body.remind_at !== null) {
+        if (!isValidDateOrDateTime(body.remind_at)) return validation("remind_at must be a valid date/time");
+        remindAt = String(body.remind_at).trim();
+      }
+      const description = typeof body.description === "string" ? body.description.trim() || null : null;
+      const info = await db
+        .prepare(
+          "INSERT INTO calendar_events (household_id, title, description, start_at, end_at, all_day, recurrence, remind_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(hid, title, description, startAt, endAt, allDay, recurrence, remindAt, user.sub)
+        .run();
+      const row = await db
+        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE id = ?`)
+        .bind(info.meta.last_row_id)
+        .first();
+      return json({ event: enrichCalendar(row) }, 201, PRIVATE);
+    }
+
+    if (method === "PATCH" && eventId) {
+      if (mem.role === "guest") return forbidden();
+      const existing = await db
+        .prepare(`SELECT id FROM calendar_events WHERE id = ? AND household_id = ?`)
+        .bind(eventId, hid)
+        .first();
+      if (!existing) return notFound();
+      const body = await parseBody(request);
+      const sets: string[] = [];
+      const params: any[] = [];
+      if (body.title !== undefined) {
+        if (typeof body.title !== "string" || !body.title.trim()) return validation("title required");
+        sets.push("title = ?"); params.push(body.title.trim());
+      }
+      if (body.description !== undefined) {
+        sets.push("description = ?");
+        params.push(typeof body.description === "string" && body.description.trim() ? body.description.trim() : null);
+      }
+      if (body.start_at !== undefined) {
+        if (!isValidDateOrDateTime(body.start_at)) return validation("start_at must be a valid date/time");
+        sets.push("start_at = ?"); params.push(String(body.start_at).trim());
+      }
+      if (body.end_at !== undefined) {
+        if (body.end_at === null) { sets.push("end_at = ?"); params.push(null); }
+        else if (isValidDateOrDateTime(body.end_at)) { sets.push("end_at = ?"); params.push(String(body.end_at).trim()); }
+        else return validation("end_at must be a valid date/time");
+      }
+      if (body.all_day !== undefined) {
+        sets.push("all_day = ?"); params.push(body.all_day === true ? 1 : 0);
+      }
+      if (body.recurrence !== undefined) {
+        if (body.recurrence === null || body.recurrence === "none") { sets.push("recurrence = ?"); params.push(null); }
+        else if (isRecurrence(body.recurrence)) { sets.push("recurrence = ?"); params.push(body.recurrence); }
+        else return validation("recurrence must be daily, weekly, monthly, or none");
+      }
+      if (body.remind_at !== undefined) {
+        if (body.remind_at === null) { sets.push("remind_at = ?"); params.push(null); }
+        else if (isValidDateOrDateTime(body.remind_at)) { sets.push("remind_at = ?"); params.push(String(body.remind_at).trim()); }
+        else return validation("remind_at must be a valid date/time");
+      }
+      if (body.reminded !== undefined) {
+        sets.push("reminded = ?"); params.push(body.reminded === true ? 1 : 0);
+      }
+      if (sets.length === 0) return validation("no supported fields to update");
+      sets.push("updated_at = datetime('now')");
+      params.push(eventId, hid);
+      await db.prepare(`UPDATE calendar_events SET ${sets.join(", ")} WHERE id = ? AND household_id = ?`).bind(...params).run();
+      const row = await db
+        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE id = ?`)
+        .bind(eventId)
+        .first();
+      return json({ event: enrichCalendar(row) }, 200, PRIVATE);
+    }
+
+    if (method === "DELETE" && eventId) {
+      if (mem.role === "guest") return forbidden();
+      const existing = await db
+        .prepare("SELECT id FROM calendar_events WHERE id = ? AND household_id = ?")
+        .bind(eventId, hid)
+        .first();
+      if (!existing) return notFound();
+      await db.prepare("DELETE FROM calendar_events WHERE id = ? AND household_id = ?").bind(eventId, hid).run();
+      return new Response(null, { status: 204 });
+    }
+
+    return notFound();
+  }
+
+  // /api/notifications(/:id) and /api/notifications/unread-count and /read-all (FR-070)
+  if (path === "/api/notifications" && method === "GET") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
+    const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
+    const res = await db
+      .prepare(`SELECT ${NOTIFICATION_COLUMNS} FROM notifications WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .bind(user.sub, limit, offset)
+      .all();
+    return json({ notifications: res.results || [] }, 200, PRIVATE);
+  }
+
+  if (path === "/api/notifications/unread-count" && method === "GET") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const row = (await db
+      .prepare("SELECT COUNT(*) AS n FROM notifications WHERE user_id = ? AND read = 0")
+      .bind(user.sub)
+      .first()) as { n: number } | null;
+    return json({ count: row?.n ?? 0 }, 200, PRIVATE);
+  }
+
+  if (path === "/api/notifications/read-all" && method === "POST") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    if (!isSameOriginRequest(request, origin)) return forbidden();
+    await db.prepare("UPDATE notifications SET read = 1 WHERE user_id = ?").bind(user.sub).run();
+    return json({ ok: true }, 200, PRIVATE);
+  }
+
+  const notificationMatch = path.match(/^\/api\/notifications\/(\d+)$/);
+  if (notificationMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const notifId = notificationMatch[1];
+    const existing = (await db
+      .prepare("SELECT id, user_id FROM notifications WHERE id = ?")
+      .bind(notifId)
+      .first()) as any;
+    if (!existing || existing.user_id !== user.sub) return notFound();
+    if (method === "PATCH") {
+      const body = await parseBody(request);
+      if (body.read === true) {
+        await db.prepare("UPDATE notifications SET read = 1 WHERE id = ? AND user_id = ?").bind(notifId, user.sub).run();
+      }
+      const row = await db.prepare(`SELECT ${NOTIFICATION_COLUMNS} FROM notifications WHERE id = ?`).bind(notifId).first();
+      return json({ notification: row }, 200, PRIVATE);
+    }
+    return notFound();
+  }
+
+  // /api/households/:hid/expenses/:id/receipt (FR-060) — multipart upload.
+  const expenseReceiptMatch = path.match(/^\/api\/households\/([^/]+)\/expenses\/(\d+)\/receipt$/);
+  if (expenseReceiptMatch && method === "POST") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(expenseReceiptMatch[1]);
+    const expenseId = expenseReceiptMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+    if (mem.role === "guest") return forbidden();
+    const expense = (await db
+      .prepare("SELECT id FROM expenses WHERE id = ? AND household_id = ?")
+      .bind(expenseId, hid)
+      .first()) as any;
+    if (!expense) return notFound();
+
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch {
+      return validation("multipart form data required");
+    }
+    let file: File | null = null;
+    for (const [name, value] of formData.entries()) {
+      if (value instanceof File && (name === "file" || name === "receipt" || file === null)) {
+        file = value;
+        if (name === "file" || name === "receipt") break;
+      }
+    }
+    if (!file) return validation("file required");
+    const contentType = file.type || "application/octet-stream";
+    if (!/^image\//.test(contentType) && contentType !== "application/pdf") {
+      return validation("file must be an image or PDF");
+    }
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const key = crypto.randomUUID();
+    const storage = getFileStorage(ctx);
+    await storage.put(key, buf, contentType);
+    const info = await db
+      .prepare(
+        "INSERT INTO receipts (household_id, expense_id, r2_key, filename, content_type, size_bytes, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      )
+      .bind(hid, expenseId, key, file.name || "receipt", contentType, buf.byteLength, user.sub)
+      .run();
+    const row = await db
+      .prepare(`SELECT ${RECEIPT_COLUMNS} FROM receipts WHERE id = ?`)
+      .bind(info.meta.last_row_id)
+      .first();
+    return json({ receipt: row }, 201, PRIVATE);
+  }
+
+  // /api/households/:hid/receipts/:rid
+  const receiptMatch = path.match(/^\/api\/households\/([^/]+)\/receipts\/(\d+)$/);
+  if (receiptMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(receiptMatch[1]);
+    const rid = receiptMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+    const receipt = (await db
+      .prepare(`SELECT ${RECEIPT_COLUMNS} FROM receipts WHERE id = ? AND household_id = ?`)
+      .bind(rid, hid)
+      .first()) as any;
+    if (!receipt) return notFound();
+
+    if (method === "GET") {
+      const storage = getFileStorage(ctx);
+      const file = await storage.get(receipt.r2_key);
+      if (!file) return notFound();
+      return new Response(file.body, {
+        status: 200,
+        headers: {
+          "Content-Type": file.contentType || receipt.content_type,
+          "Content-Disposition": `inline; filename="${String(receipt.filename).replace(/"/g, "")}"`,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
+    if (method === "DELETE") {
+      if (mem.role !== "owner" && receipt.uploaded_by !== user.sub) return forbidden();
+      const storage = getFileStorage(ctx);
+      try { await storage.delete(receipt.r2_key); } catch { /* ignore */ }
+      await db.prepare("DELETE FROM receipts WHERE id = ? AND household_id = ?").bind(rid, hid).run();
       return new Response(null, { status: 204 });
     }
 

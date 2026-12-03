@@ -76,6 +76,9 @@ CREATE TABLE IF NOT EXISTS expenses (
   split_method TEXT NOT NULL DEFAULT 'equal',
   notes TEXT,
   voided INTEGER NOT NULL DEFAULT 0,
+  recurrence TEXT,
+  remind_at TEXT,
+  reminded INTEGER NOT NULL DEFAULT 0,
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
@@ -99,7 +102,92 @@ CREATE TABLE IF NOT EXISTS budget_limits (
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
   FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS settlements (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  from_user_id TEXT NOT NULL,
+  to_user_id TEXT NOT NULL,
+  amount_cents INTEGER NOT NULL,
+  date TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS inventory_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  quantity REAL NOT NULL DEFAULT 0,
+  unit TEXT NOT NULL DEFAULT '',
+  location TEXT,
+  expiry TEXT,
+  low_stock_threshold REAL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS shopping_list_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  quantity REAL,
+  unit TEXT,
+  checked INTEGER NOT NULL DEFAULT 0,
+  source_item_id INTEGER,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  checked_at TEXT,
+  checked_by TEXT,
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (source_item_id) REFERENCES inventory_items(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS calendar_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT,
+  start_at TEXT NOT NULL,
+  end_at TEXT,
+  all_day INTEGER NOT NULL DEFAULT 0,
+  recurrence TEXT,
+  remind_at TEXT,
+  reminded INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  household_id TEXT,
+  type TEXT NOT NULL,
+  payload_json TEXT,
+  read INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS receipts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  expense_id INTEGER NOT NULL,
+  r2_key TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  uploaded_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
+);
 `;
+
+export const INVENTORY_COLUMNS = "id, household_id, name, quantity, unit, location, expiry, low_stock_threshold, created_by, created_at, updated_at";
+export const SHOPPING_COLUMNS = "id, household_id, name, quantity, unit, checked, source_item_id, created_by, created_at, checked_at, checked_by";
+export const CALENDAR_COLUMNS = "id, household_id, title, description, start_at, end_at, all_day, recurrence, remind_at, reminded, created_by, created_at, updated_at";
+export const NOTIFICATION_COLUMNS = "id, user_id, household_id, type, payload_json, read, created_at";
+export const RECEIPT_COLUMNS = "id, household_id, expense_id, r2_key, filename, content_type, size_bytes, uploaded_by, created_at";
 
 export interface DbStatement {
   bind(...params: any[]): DbStatement;
@@ -110,6 +198,7 @@ export interface DbStatement {
 
 export interface Db {
   prepare(sql: string): DbStatement;
+  batch?(queries: { sql: string; params?: any[] }[]): Promise<{ results: any[] }[]>;
 }
 
 export async function ensureSchema(db: Db): Promise<void> {
@@ -120,7 +209,12 @@ export async function ensureSchema(db: Db): Promise<void> {
     await db.prepare(stmt).run();
   }
   // Migrations for existing databases: add columns introduced after v1.
-  const migrations = ["ALTER TABLE tasks ADD COLUMN recurrence TEXT"];
+  const migrations = [
+    "ALTER TABLE tasks ADD COLUMN recurrence TEXT",
+    "ALTER TABLE expenses ADD COLUMN recurrence TEXT",
+    "ALTER TABLE expenses ADD COLUMN remind_at TEXT",
+    "ALTER TABLE expenses ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0",
+  ];
   for (const m of migrations) {
     try {
       await db.prepare(m).run();
