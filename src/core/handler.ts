@@ -945,16 +945,17 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
   }
 
   // /api/households/:hid/categories
-  const categoriesMatch = path.match(/^\/api\/households\/([^/]+)\/categories$/);
+  const categoriesMatch = path.match(/^\/api\/households\/([^/]+)\/categories(?:\/(\d+))?$/);
   if (categoriesMatch) {
     const user = await getUser();
     if (!user) return unauthorized();
     const hid = decodeURIComponent(categoriesMatch[1]);
+    const categoryId = categoriesMatch[2];
     const mem = await getMembership(db, hid, user.sub);
     if (!mem) return forbidden();
     await ensureCategories(db, hid);
 
-    if (method === "GET") {
+    if (method === "GET" && !categoryId) {
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const res = await db
@@ -964,7 +965,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       return json({ categories: res.results || [] }, 200, PRIVATE);
     }
 
-    if (method === "POST") {
+    if (method === "POST" && !categoryId) {
       if (!mem || mem.role === "guest") return forbidden();
       const body = await parseBody(request);
       const name = typeof body.name === "string" ? body.name.trim() : "";
@@ -977,6 +978,29 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const info = await db.prepare("INSERT INTO categories (household_id, name) VALUES (?, ?)").bind(hid, name).run();
       const row = await db.prepare("SELECT id, name, is_default FROM categories WHERE id = ?").bind(info.meta.last_row_id).first();
       return json({ category: row }, 201, PRIVATE);
+    }
+
+    if (method === "DELETE" && categoryId) {
+      // Owners alone manage categories; defaults and in-use categories are protected.
+      if (mem.role !== "owner") return forbidden();
+      const category = (await db
+        .prepare("SELECT id, is_default FROM categories WHERE id = ? AND household_id = ?")
+        .bind(categoryId, hid)
+        .first()) as any;
+      if (!category) return notFound();
+      if (category.is_default) return conflict("category_in_use", "Default categories cannot be deleted");
+      const inUse = await db
+        .prepare("SELECT 1 FROM expenses WHERE household_id = ? AND category_id = ? LIMIT 1")
+        .bind(hid, categoryId)
+        .first();
+      const budgeted = await db
+        .prepare("SELECT 1 FROM budget_limits WHERE household_id = ? AND category_id = ? LIMIT 1")
+        .bind(hid, categoryId)
+        .first();
+      if (inUse || budgeted) return conflict("category_in_use", "Category is in use");
+      await db.prepare("DELETE FROM categories WHERE id = ? AND household_id = ?").bind(categoryId, hid).run();
+      await logAudit(db, hid, user.sub, "category.delete", String(categoryId));
+      return new Response(null, { status: 204 });
     }
 
     return notFound();

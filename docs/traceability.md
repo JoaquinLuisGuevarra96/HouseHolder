@@ -110,7 +110,7 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 | NFR-007 | handler.test.ts | JSON/CSV export endpoint |
 | NFR-009 | handler.test.ts | audit_log writes on role/remove/invite/settings, plus `expense.create`/`expense.update`/`expense.void` and `settlement.create`/`settlement.delete` |
 | FR-020 | `handler.test.ts` (budget suite, expense filters); parity (budgetScenario) | create → 201 with splits summing to the amount; PATCH edit recomputes splits; delete voids (row and splits kept) → 204 then 404; list filters `category`, `payer`, `from`, `to`; audit `expense.create`/`expense.update`/`expense.void` |
-| FR-021 | parity (budgetScenario); `handler.test.ts` | default categories seeded once (parity asserts the six names); custom category create 201 with `is_default: 0`; duplicate (case-insensitive) → 409 `category_exists` |
+| FR-021 | parity (budgetScenario); `handler.test.ts` | default categories seeded once (parity asserts the six names); custom category create 201 with `is_default: 0`; duplicate (case-insensitive) → 409 `category_exists`; custom category delete 204 (owner only); default or in-use category → 409 `category_in_use` |
 | FR-022 | `handler.test.ts` (budget suite) | equal (default), percent and shares splits; percent ≠ 100 and amount splits that miss the total → 400; odd cent goes to the payer (334/333/333 of 1000) |
 | FR-023 | `handler.test.ts` (recurring bill test); parity (n/a) | advance generates next monthly instance; non-recurring advance → 400 |
 | FR-024 | `handler.test.ts`; parity (budgetScenario) | monthly total; by-category totals (parity: Food 1000, Rent 301); voided expenses excluded from list, summary and balances |
