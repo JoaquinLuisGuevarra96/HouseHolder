@@ -423,3 +423,90 @@ describe("worker timezone-aware due filters", () => {
     expect(tasks.some((t: any) => t.title === "old-task")).toBe(true);
   });
 });
+
+describe("worker receipts (FR-060)", () => {
+  const owner: TestUser = { sub: "receipt-owner" };
+  const member: TestUser = { sub: "receipt-member" };
+  const guest: TestUser = { sub: "receipt-guest" };
+  let hid: string;
+
+  beforeEach(async () => {
+    for (const t of ["receipts", "expense_splits", "expenses", "categories", "notifications"]) {
+      await env.DB.prepare(`DELETE FROM ${t}`).run();
+    }
+    hid = await ensureDefaultHousehold(env.DB, owner.sub);
+    await env.DB.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(hid, member.sub).run();
+    await env.DB.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'guest')").bind(hid, guest.sub).run();
+  });
+
+  async function createExpense(user: TestUser = owner): Promise<number> {
+    const cats = await api(`/api/households/${hid}/categories`, user);
+    const catId = ((await cats.json()) as any).categories[0].id;
+    const res = await api(`/api/households/${hid}/expenses`, user, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: catId }));
+    return ((await res.json()) as any).expense.id;
+  }
+
+  function ctxFor(user: TestUser) {
+    return { db: env.DB, auth: { getUser: async () => user }, origin: ORIGIN };
+  }
+
+  test("upload validates input and enforces roles", async () => {
+    const expenseId = await createExpense();
+
+    const emptyForm = new FormData();
+    const noFile = await handle(
+      new Request(`${ORIGIN}/api/households/${hid}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: emptyForm }),
+      ctxFor(owner),
+    );
+    expect(noFile.status).toBe(400);
+
+    const badForm = new FormData();
+    badForm.append("file", new File(["x"], "note.txt", { type: "text/plain" }));
+    const badType = await handle(
+      new Request(`${ORIGIN}/api/households/${hid}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: badForm }),
+      ctxFor(owner),
+    );
+    expect(badType.status).toBe(400);
+
+    const guestForm = new FormData();
+    guestForm.append("file", new File([new Uint8Array([1, 2, 3])], "g.png", { type: "image/png" }));
+    const guestUp = await handle(
+      new Request(`${ORIGIN}/api/households/${hid}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: guestForm }),
+      ctxFor(guest),
+    );
+    expect(guestUp.status).toBe(403);
+  });
+
+  test("upload, download, and delete a receipt (R2 binding)", async () => {
+    const expenseId = await createExpense();
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array([1, 2, 3, 4])], "r.png", { type: "image/png" }));
+    const up = await handle(
+      new Request(`${ORIGIN}/api/households/${hid}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: form }),
+      ctxFor(owner),
+    );
+    expect(up.status).toBe(201);
+    const receipt = ((await up.json()) as any).receipt;
+    expect(receipt).toMatchObject({ filename: "r.png", content_type: "image/png", size_bytes: 4, expense_id: expenseId });
+
+    const dl = await handle(new Request(`${ORIGIN}/api/households/${hid}/receipts/${receipt.id}`), ctxFor(owner));
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-type")).toBe("image/png");
+    expect([...new Uint8Array(await dl.arrayBuffer())]).toEqual([1, 2, 3, 4]);
+
+    const forbiddenDelete = await handle(
+      new Request(`${ORIGIN}/api/households/${hid}/receipts/${receipt.id}`, { method: "DELETE", headers: { Origin: ORIGIN } }),
+      ctxFor(member),
+    );
+    expect(forbiddenDelete.status).toBe(403);
+
+    const del = await handle(
+      new Request(`${ORIGIN}/api/households/${hid}/receipts/${receipt.id}`, { method: "DELETE", headers: { Origin: ORIGIN } }),
+      ctxFor(owner),
+    );
+    expect(del.status).toBe(204);
+
+    const after = await handle(new Request(`${ORIGIN}/api/households/${hid}/receipts/${receipt.id}`), ctxFor(owner));
+    expect(after.status).toBe(404);
+  });
+});

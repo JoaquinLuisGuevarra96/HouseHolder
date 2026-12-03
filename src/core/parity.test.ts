@@ -8,7 +8,7 @@ import { handle } from "./handler.ts";
 
 const ORIGIN = "http://127.0.0.1:8787";
 const HID = "personal-owner";
-const TABLES = ["budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"];
+const TABLES = ["receipts", "notifications", "calendar_events", "shopping_list_items", "inventory_items", "settlements", "budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"];
 
 type TestUser = { sub: string; email?: string };
 type Result = { status: number; body: unknown };
@@ -37,7 +37,7 @@ async function reset(db: Db): Promise<void> {
   for (const table of TABLES) {
     await db.prepare(`DELETE FROM ${table}`).run();
   }
-  await db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('tasks','expenses','categories','budget_limits')").run();
+  await db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('receipts','tasks','expenses','categories','budget_limits','settlements','inventory_items','shopping_list_items','calendar_events','notifications')").run();
 }
 
 beforeEach(async () => {
@@ -84,6 +84,7 @@ function normalize(value: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
       if (key === "id" && typeof val === "string" && (UUID.test(val) || /^household-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val))) out[key] = "<token>";
+      else if (key === "r2_key" && typeof val === "string" && UUID.test(val)) out[key] = "<key>";
       else if (key.endsWith("_at") && val !== null) out[key] = "<time>";
       else out[key] = normalize(val);
     }
@@ -254,24 +255,24 @@ async function budgetScenario(db: Db): Promise<Result[]> {
   results.push(equal);
   const equalId = (equal.body as any)?.expense?.id;
 
-  results.push(
-    await request(
-      db,
-      `/api/households/${HID}/expenses`,
-      owner,
-      jsonInit("POST", {
-        amount_cents: 301,
-        date: "2026-12-05",
-        category_id: rentId,
-        payer_id: "member",
-        split_method: "amount",
-        splits: [
-          { user_id: "owner", value: 100 },
-          { user_id: "member", value: 201 },
-        ],
-      }),
-    ),
+  const rentExpense = await request(
+    db,
+    `/api/households/${HID}/expenses`,
+    owner,
+    jsonInit("POST", {
+      amount_cents: 301,
+      date: "2026-12-05",
+      category_id: rentId,
+      payer_id: "member",
+      split_method: "amount",
+      splits: [
+        { user_id: "owner", value: 100 },
+        { user_id: "member", value: 201 },
+      ],
+    }),
   );
+  results.push(rentExpense);
+  const rentExpenseId = (rentExpense.body as any)?.expense?.id;
 
   // Explicit amounts that do not sum to the total must be rejected the same way.
   results.push(
@@ -318,6 +319,54 @@ async function budgetScenario(db: Db): Promise<Result[]> {
   results.push(await request(db, `/api/households/${HID}/budgets/${limitId}`, owner, jsonInit("PATCH", { limit_cents: 500 })));
   results.push(await request(db, `/api/households/${HID}/budgets/${limitId}`, owner, deleteInit()));
   results.push(await request(db, `/api/households/${HID}/budgets?month=2026-12`, owner));
+
+  // Settlements (FR-025): member pays the owner 300 of what they owe.
+  const settlement = await request(
+    db,
+    `/api/households/${HID}/settlements`,
+    member,
+    jsonInit("POST", { from_user_id: "member", to_user_id: "owner", amount_cents: 300, date: "2026-12-20" }),
+  );
+  results.push(settlement);
+  const settlementId = (settlement.body as any)?.settlement?.id;
+  results.push(sortBalances(await request(db, `/api/households/${HID}/balances`, owner)));
+  results.push(await request(db, `/api/households/${HID}/settlements`, owner));
+  results.push(
+    await request(
+      db,
+      `/api/households/${HID}/settlements`,
+      owner,
+      jsonInit("POST", { from_user_id: "owner", to_user_id: "owner", amount_cents: 100, date: "2026-12-20" }),
+    ),
+  );
+  results.push(await request(db, `/api/households/${HID}/settlements/${settlementId}`, owner, deleteInit()));
+  results.push(await request(db, `/api/households/${HID}/settlements/${settlementId}`, owner, deleteInit()));
+  results.push(sortBalances(await request(db, `/api/households/${HID}/balances`, owner)));
+
+  // Expense edit (FR-020) and soft void (NFR-009).
+  results.push(
+    await request(
+      db,
+      `/api/households/${HID}/expenses/${rentExpenseId}`,
+      owner,
+      jsonInit("PATCH", {
+        amount_cents: 401,
+        splits: [
+          { user_id: "owner", value: 100 },
+          { user_id: "member", value: 301 },
+        ],
+      }),
+    ),
+  );
+  results.push(await request(db, `/api/households/${HID}/expenses/summary?month=2026-12`, owner));
+  results.push(sortBalances(await request(db, `/api/households/${HID}/balances`, owner)));
+  results.push(await request(db, `/api/households/${HID}/expenses/${rentExpenseId}`, owner, deleteInit()));
+  results.push(await request(db, `/api/households/${HID}/expenses/${rentExpenseId}`, owner, deleteInit()));
+  results.push(await request(db, `/api/households/${HID}/expenses`, owner));
+  results.push(await request(db, `/api/households/${HID}/expenses/summary?month=2026-12`, owner));
+  results.push(sortBalances(await request(db, `/api/households/${HID}/balances`, owner)));
+  const finalAudit = await db.prepare("SELECT action, target FROM audit_log WHERE household_id = ? ORDER BY id").bind(HID).all();
+  results.push({ status: 200, body: { audit: finalAudit.results || [] } });
   return results;
 }
 
@@ -362,7 +411,7 @@ describe("Bun/Worker DB adapter parity (budget)", () => {
     expect((results[15].body as any).audit).toEqual([
       { action: "expense.create", target: "1" },
       { action: "expense.create", target: "2" },
-      { action: "expense.delete", target: "1" },
+      { action: "expense.void", target: "1" },
     ]);
 
     // Budget limits (FR-026): the surviving 301-cent Rent expense exceeds a 100-cent limit.
@@ -375,6 +424,131 @@ describe("Bun/Worker DB adapter parity (budget)", () => {
     expect(results[20].status).toBe(204);
     expect((results[21].body as any).budgets).toEqual([]);
     expect((results[21].body as any).alerts).toEqual([]);
+
+    // Settlements (FR-025) adjust balances and can be removed again.
+    expect(results[22].status).toBe(201);
+    expect((results[22].body as any).settlement).toMatchObject({
+      from_user_id: "member",
+      to_user_id: "owner",
+      amount_cents: 300,
+      date: "2026-12-20",
+      created_by: "member",
+    });
+    expect((results[23].body as any).balances).toEqual([
+      { user_id: "member", paid_cents: 601, owed_cents: 201, net_cents: 400 },
+      { user_id: "owner", paid_cents: 0, owed_cents: 400, net_cents: -400 },
+    ]);
+    expect((results[24].body as any).settlements).toHaveLength(1);
+    expect(results[25].status).toBe(400);
+    expect(results[26].status).toBe(204);
+    expect(results[27].status).toBe(404);
+    expect((results[28].body as any).balances).toEqual([
+      { user_id: "member", paid_cents: 301, owed_cents: 201, net_cents: 100 },
+      { user_id: "owner", paid_cents: 0, owed_cents: 100, net_cents: -100 },
+    ]);
+
+    // Expense edit recomputes splits; delete voids the row instead of removing it.
+    expect(results[29].status).toBe(200);
+    expect((results[29].body as any).expense).toMatchObject({ amount_cents: 401, split_method: "amount" });
+    expect((results[30].body as any).total_cents).toBe(401);
+    expect((results[31].body as any).balances).toEqual([
+      { user_id: "member", paid_cents: 401, owed_cents: 301, net_cents: 100 },
+      { user_id: "owner", paid_cents: 0, owed_cents: 100, net_cents: -100 },
+    ]);
+    expect(results[32].status).toBe(204);
+    expect(results[33].status).toBe(404);
+    expect((results[34].body as any).expenses).toEqual([]);
+    expect((results[35].body as any).total_cents).toBe(0);
+    expect((results[36].body as any).balances).toEqual([
+      { user_id: "member", paid_cents: 0, owed_cents: 0, net_cents: 0 },
+      { user_id: "owner", paid_cents: 0, owed_cents: 0, net_cents: 0 },
+    ]);
+    expect((results[37].body as any).audit).toEqual([
+      { action: "expense.create", target: "1" },
+      { action: "expense.create", target: "2" },
+      { action: "expense.void", target: "1" },
+      { action: "settlement.create", target: "1" },
+      { action: "settlement.delete", target: "1" },
+      { action: "expense.update", target: "2" },
+      { action: "expense.void", target: "2" },
+    ]);
+  }, 20000);
+});
+
+// Inventory (FR-030/031/032) parity: Bun vs D1.
+async function inventoryScenario(db: Db): Promise<Result[]> {
+  const results: Result[] = [await request(db, "/api/me", owner)];
+  await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+  const created = await request(db, `/api/households/${HID}/inventory`, owner, jsonInit("POST", { name: "Milk", quantity: 1, unit: "L", low_stock_threshold: 2 }));
+  results.push(created);
+  const itemId = (created.body as any)?.item?.id;
+  results.push(await request(db, `/api/households/${HID}/inventory?low_stock=true`, owner));
+  results.push(await request(db, `/api/households/${HID}/inventory/${itemId}`, owner, jsonInit("PATCH", { quantity: 3 })));
+  const seeded = await request(db, `/api/households/${HID}/shopping-list`, owner, jsonInit("POST", { from_low_stock: true }));
+  results.push(seeded);
+  const list = await request(db, `/api/households/${HID}/shopping-list`, owner);
+  results.push(list);
+  const manual = await request(db, `/api/households/${HID}/shopping-list`, owner, jsonInit("POST", { name: "Bread", quantity: 2, unit: "loaf" }));
+  results.push(manual);
+  const shopId = (manual.body as any)?.item?.id;
+  results.push(await request(db, `/api/households/${HID}/shopping-list/${shopId}`, owner, jsonInit("PATCH", { checked: true })));
+  results.push(await request(db, `/api/households/${HID}/shopping-list?checked=false`, owner));
+  results.push(await request(db, `/api/households/${HID}/inventory/${itemId}`, owner, deleteInit()));
+  results.push(await request(db, `/api/households/${HID}/inventory/${itemId}`, owner, deleteInit()));
+  return results;
+}
+
+describe("Bun/Worker DB adapter parity (inventory)", () => {
+  test("inventory items and shopping list (FR-030, FR-031, FR-032)", async () => {
+    const results = await expectParity(inventoryScenario);
+    expect(results[1].status).toBe(201);
+    expect((results[1].body as any).item.low_stock).toBe(true);
+    expect((results[2].body as any).items).toHaveLength(1);
+    expect((results[3].body as any).item.low_stock).toBe(false);
+    // After quantity raised to 3, no low-stock items -> seed creates none.
+    expect((results[4].body as any).items).toHaveLength(0);
+    expect(results[6].status).toBe(201);
+    expect((results[7].body as any).item.checked).toBe(1);
+    expect((results[8].body as any).items).toHaveLength(0);
+    expect(results[9].status).toBe(204);
+    expect(results[10].status).toBe(404);
+  }, 20000);
+});
+
+// Calendar (FR-040/041/042) parity: Bun vs D1.
+async function calendarScenario(db: Db): Promise<Result[]> {
+  const results: Result[] = [await request(db, "/api/me", owner)];
+  await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+  const start = new Date(Date.now() + 86400000).toISOString();
+  const created = await request(db, `/api/households/${HID}/calendar`, owner, jsonInit("POST", { title: "Standup", start_at: start, recurrence: "weekly", remind_at: new Date(Date.now() - 1000).toISOString() }));
+  results.push(created);
+  const eventId = (created.body as any)?.event?.id;
+  results.push(await request(db, `/api/households/${HID}/calendar`, owner));
+  results.push(await request(db, `/api/households/${HID}/calendar?reminders=true`, owner));
+  results.push(await request(db, `/api/households/${HID}/calendar/${eventId}`, owner, jsonInit("PATCH", { reminded: true })));
+  results.push(await request(db, `/api/households/${HID}/calendar/${eventId}/advance`, owner, postInit()));
+  const oneoff = await request(db, `/api/households/${HID}/calendar`, owner, jsonInit("POST", { title: "One-off", start_at: start }));
+  results.push(oneoff);
+  const oneoffId = (oneoff.body as any)?.event?.id;
+  results.push(await request(db, `/api/households/${HID}/calendar/${oneoffId}/advance`, owner, postInit()));
+  results.push(await request(db, `/api/households/${HID}/calendar/${eventId}`, owner, deleteInit()));
+  results.push(await request(db, `/api/households/${HID}/calendar/${eventId}`, owner, deleteInit()));
+  return results;
+}
+
+describe("Bun/Worker DB adapter parity (calendar)", () => {
+  test("calendar events and reminders (FR-040, FR-041, FR-042)", async () => {
+    const results = await expectParity(calendarScenario);
+    expect(results[1].status).toBe(201);
+    expect((results[1].body as any).event.reminder_due).toBe(true);
+    expect((results[2].body as any).events).toHaveLength(1);
+    expect((results[3].body as any).reminders).toHaveLength(1);
+    expect(results[4].status).toBe(200);
+    expect(results[5].status).toBe(201);
+    expect(results[6].status).toBe(201);
+    expect(results[7].status).toBe(400);
+    expect(results[8].status).toBe(204);
+    expect(results[9].status).toBe(404);
   }, 20000);
 });
 
@@ -391,4 +565,70 @@ describe("Bun/Worker DB adapter parity (households)", () => {
     expect(bunResults[0].status).toBe(201);
     expect((bunResults[1].body as any).households.length).toBeGreaterThanOrEqual(1);
   });
+});
+
+// Receipts (FR-060) parity: Bun vs D1 (in-memory storage fallback).
+async function receiptScenario(db: Db): Promise<Result[]> {
+  const results: Result[] = [await request(db, "/api/me", owner)];
+  await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+  const cats = await request(db, `/api/households/${HID}/categories`, owner);
+  const catId = (cats.body as any).categories[0].id;
+  const created = await request(db, `/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: catId }));
+  results.push(created);
+  const expenseId = (created.body as any)?.expense?.id;
+
+  const form = new FormData();
+  form.append("file", new File([new Uint8Array([1, 2, 3, 4])], "r.png", { type: "image/png" }));
+  const up = await handle(
+    new Request(`${ORIGIN}/api/households/${HID}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: form }),
+    { db, auth: { getUser: async () => owner }, origin: ORIGIN },
+  );
+  const upText = await up.text();
+  let upBody: unknown = null;
+  try { upBody = JSON.parse(upText); } catch { upBody = upText; }
+  results.push({ status: up.status, body: upBody });
+  const receiptId = (upBody as any)?.receipt?.id;
+
+  const dl = await handle(
+    new Request(`${ORIGIN}/api/households/${HID}/receipts/${receiptId}`),
+    { db, auth: { getUser: async () => owner }, origin: ORIGIN },
+  );
+  const dlBytes = new Uint8Array(await dl.arrayBuffer());
+  results.push({ status: dl.status, body: { content_type: dl.headers.get("content-type"), size: dlBytes.byteLength } });
+
+  const forbidden = await handle(
+    new Request(`${ORIGIN}/api/households/${HID}/receipts/${receiptId}`, { method: "DELETE", headers: { Origin: ORIGIN } }),
+    { db, auth: { getUser: async () => member }, origin: ORIGIN },
+  );
+  results.push({ status: forbidden.status, body: null });
+
+  const del = await handle(
+    new Request(`${ORIGIN}/api/households/${HID}/receipts/${receiptId}`, { method: "DELETE", headers: { Origin: ORIGIN } }),
+    { db, auth: { getUser: async () => owner }, origin: ORIGIN },
+  );
+  results.push({ status: del.status, body: null });
+
+  const after = await handle(
+    new Request(`${ORIGIN}/api/households/${HID}/receipts/${receiptId}`),
+    { db, auth: { getUser: async () => owner }, origin: ORIGIN },
+  );
+  results.push({ status: after.status, body: null });
+
+  return results;
+}
+
+describe("Bun/Worker DB adapter parity (receipts)", () => {
+  test("receipt upload, download, delete (FR-060)", async () => {
+    const results = await expectParity(receiptScenario);
+    expect(results[1].status).toBe(201);
+    expect(results[2].status).toBe(201);
+    expect((results[2].body as any).receipt).toMatchObject({ filename: "r.png", content_type: "image/png", size_bytes: 4 });
+    expect(results[3].status).toBe(200);
+    expect((results[3].body as any).content_type).toBe("image/png");
+    expect((results[3].body as any).size).toBe(4);
+    expect(results[4].status).toBe(403);
+    expect(results[5].status).toBe(204);
+    expect(results[6].status).toBe(404);
+  }, 20000);
 });

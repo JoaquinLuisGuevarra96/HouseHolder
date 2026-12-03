@@ -19,10 +19,10 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const t of ["budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"]) {
+  for (const t of ["receipts", "notifications", "calendar_events", "shopping_list_items", "inventory_items", "settlements", "budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"]) {
     await db.prepare(`DELETE FROM ${t}`).run();
   }
-  await db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('tasks','expenses','categories','budget_limits')").run();
+  await db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('receipts','tasks','expenses','categories','budget_limits','settlements','inventory_items','shopping_list_items','calendar_events','notifications')").run();
 });
 
 function jsonInit(method: string, body: unknown): RequestInit {
@@ -154,6 +154,9 @@ describe("handler (in-memory)", () => {
     const ex = await request(`/api/households/${HID}?export&format=json`, owner);
     expect(ex.status).toBe(200);
     expect((ex.body as any).tasks).toBeDefined();
+    expect((ex.body as any).expenses).toBeDefined();
+    expect((ex.body as any).inventory).toBeDefined();
+    expect((ex.body as any).calendar).toBeDefined();
     const csv = await request(`/api/households/${HID}?export&format=csv`, owner);
     expect(csv.status).toBe(200);
   });
@@ -248,8 +251,8 @@ describe("handler (in-memory)", () => {
     expect((afterAudit.results as any[]).map((a) => a.action)).toEqual([
       "expense.create",
       "expense.create",
-      "expense.delete",
-      "expense.delete",
+      "expense.void",
+      "expense.void",
     ]);
 
     const list = await request(`/api/households/${HID}/expenses`, owner);
@@ -306,5 +309,471 @@ describe("handler (in-memory)", () => {
     expect(delAgain.status).toBe(404);
     const after = await request(`/api/households/${HID}/budgets?month=2026-12`, owner);
     expect((after.body as any).budgets).toEqual([]);
+  });
+
+  test("settlements clear balances (FR-025)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    const guest: TestUser = { sub: "guest" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories.find((c: any) => c.name === "Food").id;
+    await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: foodId }));
+
+    const balanceOf = async (userId: string) => {
+      const res = await request(`/api/households/${HID}/balances`, owner);
+      return (res.body as any).balances.find((b: any) => b.user_id === userId);
+    };
+
+    expect(await balanceOf("owner")).toMatchObject({ paid_cents: 1000, owed_cents: 500, net_cents: 500 });
+    expect(await balanceOf("member")).toMatchObject({ paid_cents: 0, owed_cents: 500, net_cents: -500 });
+
+    const created = await request(
+      `/api/households/${HID}/settlements`,
+      member,
+      jsonInit("POST", { from_user_id: "member", to_user_id: "owner", amount_cents: 500, date: "2026-12-03" }),
+    );
+    expect(created.status).toBe(201);
+    expect((created.body as any).settlement).toMatchObject({
+      from_user_id: "member",
+      to_user_id: "owner",
+      amount_cents: 500,
+      created_by: "member",
+    });
+
+    expect(await balanceOf("owner")).toMatchObject({ paid_cents: 1000, owed_cents: 1000, net_cents: 0 });
+    expect(await balanceOf("member")).toMatchObject({ paid_cents: 500, owed_cents: 500, net_cents: 0 });
+
+    const sameMember = await request(
+      `/api/households/${HID}/settlements`,
+      owner,
+      jsonInit("POST", { from_user_id: "owner", to_user_id: "owner", amount_cents: 100, date: "2026-12-03" }),
+    );
+    expect(sameMember.status).toBe(400);
+    const nonMember = await request(
+      `/api/households/${HID}/settlements`,
+      owner,
+      jsonInit("POST", { from_user_id: "owner", to_user_id: "outsider", amount_cents: 100, date: "2026-12-03" }),
+    );
+    expect(nonMember.status).toBe(400);
+    const badAmount = await request(
+      `/api/households/${HID}/settlements`,
+      owner,
+      jsonInit("POST", { from_user_id: "owner", to_user_id: "member", amount_cents: 0, date: "2026-12-03" }),
+    );
+    expect(badAmount.status).toBe(400);
+
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'guest')").bind(HID, "guest").run();
+    const guestWrite = await request(
+      `/api/households/${HID}/settlements`,
+      guest,
+      jsonInit("POST", { from_user_id: "member", to_user_id: "owner", amount_cents: 100, date: "2026-12-03" }),
+    );
+    expect(guestWrite.status).toBe(403);
+
+    const list = await request(`/api/households/${HID}/settlements`, owner);
+    expect((list.body as any).settlements).toHaveLength(1);
+
+    const settlementId = (created.body as any).settlement.id;
+    const del = await request(`/api/households/${HID}/settlements/${settlementId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(del.status).toBe(204);
+    const delAgain = await request(`/api/households/${HID}/settlements/${settlementId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(delAgain.status).toBe(404);
+
+    expect(await balanceOf("member")).toMatchObject({ paid_cents: 0, owed_cents: 500, net_cents: -500 });
+    const audit = await db.prepare("SELECT action FROM audit_log WHERE household_id = ? ORDER BY id").bind(HID).all();
+    expect((audit.results as any[]).map((a) => a.action)).toEqual(["expense.create", "settlement.create", "settlement.delete"]);
+  });
+
+  test("expense edit recomputes splits and delete only voids (FR-020, NFR-009)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories.find((c: any) => c.name === "Food").id;
+    const created = await request(
+      `/api/households/${HID}/expenses`,
+      owner,
+      jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: foodId }),
+    );
+    const expenseId = (created.body as any).expense.id;
+
+    const patched = await request(`/api/households/${HID}/expenses/${expenseId}`, owner, jsonInit("PATCH", { amount_cents: 1200 }));
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).expense).toMatchObject({ amount_cents: 1200, date: "2026-12-02", category_id: foodId });
+    expect((patched.body as any).expense.splits.reduce((a: number, s: any) => a + s.amount_cents, 0)).toBe(1200);
+    expect((patched.body as any).expense.splits.every((s: any) => s.amount_cents === 600)).toBe(true);
+
+    const summary = await request(`/api/households/${HID}/expenses/summary?month=2026-12`, owner);
+    expect((summary.body as any).total_cents).toBe(1200);
+    const balances = await request(`/api/households/${HID}/balances`, owner);
+    expect((balances.body as any).balances.find((b: any) => b.user_id === "member")).toMatchObject({ owed_cents: 600, net_cents: -600 });
+
+    const memberEdit = await request(`/api/households/${HID}/expenses/${expenseId}`, member, jsonInit("PATCH", { amount_cents: 500 }));
+    expect(memberEdit.status).toBe(403);
+
+    const del = await request(`/api/households/${HID}/expenses/${expenseId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(del.status).toBe(204);
+
+    const list = await request(`/api/households/${HID}/expenses`, owner);
+    expect((list.body as any).expenses).toEqual([]);
+    const zero = await request(`/api/households/${HID}/expenses/summary?month=2026-12`, owner);
+    expect((zero.body as any).total_cents).toBe(0);
+    const voidedBalances = await request(`/api/households/${HID}/balances`, owner);
+    expect(
+      (voidedBalances.body as any).balances.every(
+        (b: any) => b.paid_cents === 0 && b.owed_cents === 0 && b.net_cents === 0,
+      ),
+    ).toBe(true);
+
+    const row = (await db.prepare("SELECT voided FROM expenses WHERE id = ?").bind(expenseId).first()) as any;
+    expect(row.voided).toBe(1);
+    const kept = (await db.prepare("SELECT COUNT(*) AS n FROM expense_splits WHERE expense_id = ?").bind(expenseId).first()) as any;
+    expect(kept.n).toBe(2);
+
+    const delAgain = await request(`/api/households/${HID}/expenses/${expenseId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(delAgain.status).toBe(404);
+    const patchVoided = await request(`/api/households/${HID}/expenses/${expenseId}`, owner, jsonInit("PATCH", { amount_cents: 900 }));
+    expect(patchVoided.status).toBe(404);
+
+    const audit = await db.prepare("SELECT action FROM audit_log WHERE household_id = ? ORDER BY id").bind(HID).all();
+    expect((audit.results as any[]).map((a) => a.action)).toEqual(["expense.create", "expense.update", "expense.void"]);
+  });
+
+  test("shares splits and rounding remainder go to the payer (FR-022)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    for (const id of ["member", "third"]) {
+      await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, id).run();
+    }
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories.find((c: any) => c.name === "Food").id;
+
+    const shares = await request(
+      `/api/households/${HID}/expenses`,
+      owner,
+      jsonInit("POST", {
+        amount_cents: 1000,
+        date: "2026-12-02",
+        category_id: foodId,
+        split_method: "shares",
+        splits: [
+          { user_id: "owner", value: 1 },
+          { user_id: "member", value: 3 },
+        ],
+      }),
+    );
+    expect(shares.status).toBe(201);
+    const splitCents = (body: any) => Object.fromEntries(body.expense.splits.map((s: any) => [s.user_id, s.amount_cents]));
+    expect(splitCents(shares.body)).toEqual({ owner: 250, member: 750 });
+    expect((shares.body as any).expense.splits.map((s: any) => s.share_value)).toEqual([1, 3]);
+
+    // 1000 cents over three members does not divide evenly: the odd cent goes to the payer.
+    const equal = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: foodId }));
+    expect(equal.status).toBe(201);
+    expect(splitCents(equal.body)).toEqual({ owner: 334, member: 333, third: 333 });
+  });
+
+  test("duplicate custom category is rejected (FR-021)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+
+    const created = await request(`/api/households/${HID}/categories`, owner, jsonInit("POST", { name: "Groceries" }));
+    expect(created.status).toBe(201);
+    expect((created.body as any).category).toMatchObject({ name: "Groceries", is_default: 0 });
+
+    const duplicate = await request(`/api/households/${HID}/categories`, owner, jsonInit("POST", { name: "groceries" }));
+    expect(duplicate.status).toBe(409);
+    expect((duplicate.body as any).error.code).toBe("category_exists");
+
+    const list = await request(`/api/households/${HID}/categories`, owner);
+    expect((list.body as any).categories.filter((c: any) => c.name.toLowerCase() === "groceries")).toHaveLength(1);
+  });
+
+  test("inventory: add, low-stock flag, shopping list seed and check-off (FR-030, FR-031, FR-032)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const created = await request(`/api/households/${HID}/inventory`, owner, jsonInit("POST", {
+      name: "Milk",
+      quantity: 1,
+      unit: "L",
+      location: "fridge",
+      expiry: "2026-12-10",
+      low_stock_threshold: 2,
+    }));
+    expect(created.status).toBe(201);
+    expect((created.body as any).item).toMatchObject({ name: "Milk", quantity: 1, unit: "L", low_stock: true });
+
+    const list = await request(`/api/households/${HID}/inventory?location=fridge`, owner);
+    expect(list.status).toBe(200);
+    expect((list.body as any).items).toHaveLength(1);
+
+    const lowOnly = await request(`/api/households/${HID}/inventory?low_stock=true`, owner);
+    expect((lowOnly.body as any).items).toHaveLength(1);
+
+    const seeded = await request(`/api/households/${HID}/shopping-list`, owner, jsonInit("POST", { from_low_stock: true }));
+    expect(seeded.status).toBe(201);
+    expect((seeded.body as any).items).toHaveLength(1);
+    const shopId = (seeded.body as any).items[0].id;
+
+    // duplicate seed is skipped
+    const seededAgain = await request(`/api/households/${HID}/shopping-list`, owner, jsonInit("POST", { from_low_stock: true }));
+    expect((seededAgain.body as any).items).toHaveLength(0);
+
+    const checked = await request(`/api/households/${HID}/shopping-list/${shopId}`, owner, jsonInit("PATCH", { checked: true }));
+    expect(checked.status).toBe(200);
+    expect((checked.body as any).item.checked).toBe(1);
+
+    const unchecked = await request(`/api/households/${HID}/shopping-list?checked=false`, owner);
+    expect((unchecked.body as any).items).toHaveLength(0);
+
+    const manual = await request(`/api/households/${HID}/shopping-list`, owner, jsonInit("POST", { name: "Bread", quantity: 2, unit: "loaf" }));
+    expect(manual.status).toBe(201);
+
+    const del = await request(`/api/households/${HID}/inventory/${(created.body as any).item.id}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(del.status).toBe(204);
+
+    // guest read-only
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'guest')").bind(HID, "guest").run();
+    const guestList = await request(`/api/households/${HID}/inventory`, { sub: "guest" });
+    expect(guestList.status).toBe(200);
+    const guestWrite = await request(`/api/households/${HID}/inventory`, { sub: "guest" }, jsonInit("POST", { name: "X", quantity: 1, unit: "u" }));
+    expect(guestWrite.status).toBe(403);
+  });
+
+  test("calendar: create, range filter, recurrence advance, reminder due, guest read-only (FR-040, FR-041, FR-042)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const start = new Date(Date.now() + 86400000).toISOString();
+    const end = new Date(Date.now() + 2 * 86400000).toISOString();
+    const created = await request(`/api/households/${HID}/calendar`, owner, jsonInit("POST", {
+      title: "Standup",
+      start_at: start,
+      end_at: end,
+      all_day: false,
+      recurrence: "weekly",
+      remind_at: new Date(Date.now() - 1000).toISOString(),
+    }));
+    expect(created.status).toBe(201);
+    expect((created.body as any).event).toMatchObject({ title: "Standup", recurrence: "weekly", reminder_due: true });
+    const eventId = (created.body as any).event.id;
+
+    const list = await request(`/api/households/${HID}/calendar`, owner);
+    expect(list.status).toBe(200);
+    expect((list.body as any).events).toHaveLength(1);
+
+    const ranged = await request(`/api/households/${HID}/calendar?from=${encodeURIComponent(start)}`, owner);
+    expect((ranged.body as any).events).toHaveLength(1);
+
+    const reminders = await request(`/api/households/${HID}/calendar?reminders=true`, owner);
+    expect((reminders.body as any).reminders).toHaveLength(1);
+
+    const acked = await request(`/api/households/${HID}/calendar/${eventId}`, owner, jsonInit("PATCH", { reminded: true }));
+    expect(acked.status).toBe(200);
+    expect((acked.body as any).event.reminded).toBe(true);
+
+    const advanced = await request(`/api/households/${HID}/calendar/${eventId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(advanced.status).toBe(201);
+    expect((advanced.body as any).event.title).toBe("Standup");
+
+    const nonRecurring = await request(`/api/households/${HID}/calendar`, owner, jsonInit("POST", { title: "One-off", start_at: start }));
+    const nrId = (nonRecurring.body as any).event.id;
+    const badAdvance = await request(`/api/households/${HID}/calendar/${nrId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(badAdvance.status).toBe(400);
+
+    const del = await request(`/api/households/${HID}/calendar/${eventId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(del.status).toBe(204);
+
+    // guest read-only
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'guest')").bind(HID, "guest").run();
+    const guestList = await request(`/api/households/${HID}/calendar`, { sub: "guest" });
+    expect(guestList.status).toBe(200);
+    const guestWrite = await request(`/api/households/${HID}/calendar`, { sub: "guest" }, jsonInit("POST", { title: "X", start_at: start }));
+    expect(guestWrite.status).toBe(403);
+  });
+
+  test("notifications: create via expense split, unread count, mark read, read-all (FR-070)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories[0].id;
+    const exp = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: foodId }));
+    expect(exp.status).toBe(201);
+
+    // member should have a notification
+    const list = await request("/api/notifications", member);
+    expect(list.status).toBe(200);
+    expect((list.body as any).notifications.length).toBe(1);
+    const notifId = (list.body as any).notifications[0].id;
+
+    const count = await request("/api/notifications/unread-count", member);
+    expect((count.body as any).count).toBe(1);
+
+    const patched = await request(`/api/notifications/${notifId}`, member, jsonInit("PATCH", { read: true }));
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).notification.read).toBe(1);
+
+    const count2 = await request("/api/notifications/unread-count", member);
+    expect((count2.body as any).count).toBe(0);
+
+    // owner marks all read (none unread) -> ok
+    const all = await request("/api/notifications/read-all", owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(all.status).toBe(200);
+
+    // foreign user cannot mark another's notification
+    const foreign = await request(`/api/notifications/${notifId}`, owner, jsonInit("PATCH", { read: true }));
+    expect(foreign.status).toBe(404);
+  });
+
+  test("recurring bill: advance generates next instance; non-recurring rejected (FR-023)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    await request("/api/me", owner);
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const foodId = (cats.body as any).categories[0].id;
+    const created = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 500,
+      date: "2026-12-02",
+      category_id: foodId,
+      recurrence: "monthly",
+    }));
+    expect(created.status).toBe(201);
+    const id = (created.body as any).expense.id;
+    const advanced = await request(`/api/households/${HID}/expenses/${id}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(advanced.status).toBe(201);
+    expect((advanced.body as any).expense.date).toBe("2027-01-02");
+
+    const oneoff = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 100, date: "2026-12-02", category_id: foodId }));
+    const oid = (oneoff.body as any).expense.id;
+    const bad = await request(`/api/households/${HID}/expenses/${oid}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(bad.status).toBe(400);
+  });
+
+  test("receipts: upload, download, delete (FR-060)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    const guest: TestUser = { sub: "guest" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'guest')").bind(HID, "guest").run();
+
+    const cats = await request(`/api/households/${HID}/categories`, owner);
+    const catId = (cats.body as any).categories[0].id;
+    const created = await request(`/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: catId }));
+    expect(created.status).toBe(201);
+    const expenseId = (created.body as any).expense.id;
+
+    const ownerCtx = { db, auth: { getUser: async () => owner }, origin: ORIGIN };
+    const memberCtx = { db, auth: { getUser: async () => member }, origin: ORIGIN };
+    const guestCtx = { db, auth: { getUser: async () => guest }, origin: ORIGIN };
+
+    // missing file
+    const emptyForm = new FormData();
+    const noFile = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: emptyForm }),
+      ownerCtx,
+    );
+    expect(noFile.status).toBe(400);
+
+    // unsupported content type
+    const badForm = new FormData();
+    badForm.append("file", new File(["x"], "note.txt", { type: "text/plain" }));
+    const badType = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: badForm }),
+      ownerCtx,
+    );
+    expect(badType.status).toBe(400);
+
+    // guest cannot upload
+    const guestForm = new FormData();
+    guestForm.append("file", new File([new Uint8Array([1, 2, 3])], "g.png", { type: "image/png" }));
+    const guestUp = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: guestForm }),
+      guestCtx,
+    );
+    expect(guestUp.status).toBe(403);
+
+    // image upload succeeds
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array([1, 2, 3, 4])], "r.png", { type: "image/png" }));
+    const up = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: form }),
+      ownerCtx,
+    );
+    expect(up.status).toBe(201);
+    const receipt = ((await up.json()) as any).receipt;
+    expect(receipt).toMatchObject({
+      filename: "r.png",
+      content_type: "image/png",
+      size_bytes: 4,
+      expense_id: expenseId,
+      uploaded_by: "owner",
+    });
+
+    // pdf upload succeeds
+    const pdfForm = new FormData();
+    pdfForm.append("file", new File([new Uint8Array([9, 9])], "r.pdf", { type: "application/pdf" }));
+    const pdfUp = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: pdfForm }),
+      ownerCtx,
+    );
+    expect(pdfUp.status).toBe(201);
+    const pdfReceipt = ((await pdfUp.json()) as any).receipt;
+    expect(pdfReceipt).toMatchObject({ filename: "r.pdf", content_type: "application/pdf", size_bytes: 2 });
+
+    // download streams bytes and content type
+    const dl = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/receipts/${receipt.id}`),
+      ownerCtx,
+    );
+    expect(dl.status).toBe(200);
+    expect(dl.headers.get("content-type")).toBe("image/png");
+    const got = new Uint8Array(await dl.arrayBuffer());
+    expect([...got]).toEqual([1, 2, 3, 4]);
+
+    // non-owner/non-uploader cannot delete
+    const forbiddenDelete = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/receipts/${receipt.id}`, { method: "DELETE", headers: { Origin: ORIGIN } }),
+      memberCtx,
+    );
+    expect(forbiddenDelete.status).toBe(403);
+
+    // owner deletes
+    const del = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/receipts/${receipt.id}`, { method: "DELETE", headers: { Origin: ORIGIN } }),
+      ownerCtx,
+    );
+    expect(del.status).toBe(204);
+
+    const after = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/receipts/${receipt.id}`),
+      ownerCtx,
+    );
+    expect(after.status).toBe(404);
+
+    // uploader can delete their own upload
+    const form2 = new FormData();
+    form2.append("file", new File([new Uint8Array([7])], "mine.png", { type: "image/png" }));
+    const up2 = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/expenses/${expenseId}/receipt`, { method: "POST", headers: { Origin: ORIGIN }, body: form2 }),
+      memberCtx,
+    );
+    expect(up2.status).toBe(201);
+    const r2 = ((await up2.json()) as any).receipt;
+    const selfDelete = await handle(
+      new Request(`${ORIGIN}/api/households/${HID}/receipts/${r2.id}`, { method: "DELETE", headers: { Origin: ORIGIN } }),
+      memberCtx,
+    );
+    expect(selfDelete.status).toBe(204);
   });
 });
