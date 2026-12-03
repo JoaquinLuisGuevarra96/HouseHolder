@@ -4,7 +4,7 @@
 
 # HouseHolder — Requirements Traceability Matrix (v0.2, V2)
 
-**Source:** `docs/requirements-v2.md` (V2), `docs/requirements.md` (v0.1, rev 6). **Status:** v1 = Tasks + households/members (shipped); V2 = Budget, Inventory, Calendar, receipts, in-app notifications (in progress).
+**Source:** `docs/requirements-v2.md` (V2), `docs/requirements.md` (v0.1, rev 6). **Status:** v1 = Tasks + households/members (shipped); V2 = Budget, Inventory, Calendar, receipts, in-app notifications (implemented; consumer UI polish deferred to a later version).
 
 Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e tags in brackets).
 
@@ -144,4 +144,4 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 
 **Tier scope (mission "Do tier 1 and 2"):** Tier 1 = FR-070 (in-app notifications); Tier 2 = FR-023 (recurring bills). Both implemented and tested 2026-12-03.
 
-**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope (shipped): household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope (in progress): FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072. NFR-010 deferred (English only V2). The V2 budget module (FR-020–FR-026) is implemented and tested (2026-12-03); inventory and calendar are implemented and tested (2026-12-03); notifications (FR-070) implemented and tested (2026-12-03); receipts (FR-060) implemented and tested (2026-12-03) with automated handler, Worker, and parity coverage.
+**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope (shipped): household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope (in progress): FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072. NFR-010 deferred (English only V2). The V2 budget module (FR-020–FR-026) is implemented and tested (2026-12-03), including expense list filters and guarded custom-category deletion; inventory and calendar are implemented and tested (2026-12-03); notifications (FR-070) implemented and tested (2026-12-03); receipts (FR-060) implemented and tested (2026-12-03) with automated handler, Worker, and parity coverage. V2 functional scope is complete; the consumer-grade UI/theme pass is deferred to a later version (tracked in `TODO.md`).

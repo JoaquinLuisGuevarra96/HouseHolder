@@ -5,49 +5,99 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>HouseHolder — Tasks</title>
   <style>
-    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; color-scheme: light dark; }
-    body { margin: 0; padding: 2rem; max-width: 820px; margin-inline: auto; }
-    h1 { font-size: 1.5rem; }
-    .muted { color: #666; font-size: 0.9rem; }
-    form { display: flex; gap: 0.5rem; margin: 1rem 0; flex-wrap: wrap; align-items: center; }
-    input, select, button { padding: 0.5rem 0.75rem; font-size: 1rem; min-height: 2.75rem; }
+    :root {
+      --bg: #f5f7fb; --surface: #ffffff; --surface-2: #f0f3f9;
+      --text: #1b2430; --muted: #5b6675; --border: #e2e6ee;
+      --primary: #2f6feb; --primary-contrast: #ffffff;
+      --danger: #d63333; --success: #1f8a4c; --warning: #b36a00;
+      --radius: 12px; --radius-sm: 8px;
+      --shadow: 0 1px 2px rgba(16,24,40,.06), 0 4px 12px rgba(16,24,40,.06);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0e131a; --surface: #161d27; --surface-2: #1e2733;
+        --text: #e6ecf3; --muted: #9aa6b5; --border: #2a3442;
+        --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 12px rgba(0,0,0,.3);
+      }
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 1.5rem 1rem 3rem; max-width: 960px; margin-inline: auto; }
+    h1 { font-size: 1.6rem; margin: 0; }
+    h2 { font-size: 1.15rem; margin: 0 0 .75rem; }
+    .muted { color: var(--muted); font-size: .9rem; }
+    .error { color: var(--danger); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem; margin: 1rem 0; box-shadow: var(--shadow); }
+    .card > h2:first-child { margin-top: 0; }
+    .app-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
+    .brand { display: flex; align-items: baseline; gap: .5rem; }
+    .brand .logo { font-size: 1.1rem; font-weight: 700; color: var(--primary); }
+    .brand .tag { font-size: .8rem; color: var(--muted); }
+    .header-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+    .household-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+    .auth-bar { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+    form { display: flex; gap: .5rem; margin: .75rem 0; flex-wrap: wrap; align-items: center; }
+    input, select, button { padding: .5rem .75rem; font-size: 1rem; min-height: 2.5rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); }
+    button { cursor: pointer; background: var(--primary); color: var(--primary-contrast); border: none; font-weight: 600; }
+    button.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
+    button.danger { background: var(--danger); }
+    button:hover { filter: brightness(1.05); }
     input#title { flex: 1; min-width: 0; }
     @media (max-width: 640px) {
-      body { padding: 1rem; }
-      form, .filters { gap: 0.75rem; }
+      body { padding: 1rem .75rem 2rem; }
+      form, .filters { gap: .75rem; }
       input, select, button { width: 100%; box-sizing: border-box; }
       input#title, #expenseAmount, #limitAmount, #settleAmount { width: 100%; }
       table { display: block; overflow-x: auto; max-width: 100%; }
     }
     ul { list-style: none; padding: 0; margin: 0; }
-    li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.6rem 0; border-bottom: 1px solid #ddd; }
+    li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .6rem 0; border-bottom: 1px solid var(--border); }
+    li:last-child { border-bottom: none; }
     li .title { flex: 1; }
-    li.done .title { text-decoration: line-through; color: #888; }
-    .meta { display: flex; gap: 0.5rem; align-items: center; font-size: 0.8rem; color: #555; flex-wrap: wrap; }
-    .prio { padding: 0.1rem 0.4rem; border-radius: 999px; font-size: 0.7rem; text-transform: uppercase; }
+    li.done .title { text-decoration: line-through; color: var(--muted); }
+    .meta { display: flex; gap: .5rem; align-items: center; font-size: .8rem; color: var(--muted); flex-wrap: wrap; }
+    .prio { padding: .1rem .4rem; border-radius: 999px; font-size: .7rem; text-transform: uppercase; font-weight: 600; }
     .prio.low { background: #e6f4ea; color: #1e6b34; }
     .prio.medium { background: #fff4d6; color: #7a5200; }
     .prio.high { background: #fde2e1; color: #a3282a; }
-    .overdue { color: #c00; font-weight: 600; }
-    .filters { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.5rem 0 1rem; }
-    .monthBar { display: flex; gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
-    .error { color: #c00; }
-    .editBtn { padding: 0.35rem 0.6rem; font-size: 0.85rem; min-height: 2.25rem; }
-    .editForm { flex-basis: 100%; display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin: 0.25rem 0 0; }
-    .editForm input, .editForm select, .editForm button { padding: 0.35rem 0.5rem; font-size: 0.9rem; }
+    .overdue { color: var(--danger); font-weight: 600; }
+    .filters { display: flex; gap: .5rem; flex-wrap: wrap; margin: .5rem 0 1rem; }
+    .monthBar { display: flex; gap: .5rem; align-items: center; margin: .75rem 0; flex-wrap: wrap; }
+    .error { color: var(--danger); }
+    .editBtn { padding: .35rem .6rem; font-size: .85rem; min-height: 2.25rem; }
+    .editForm { flex-basis: 100%; display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .25rem 0 0; }
+    .editForm input, .editForm select, .editForm button { padding: .35rem .5rem; font-size: .9rem; }
+    .empty { color: var(--muted); font-style: italic; padding: .75rem 0; }
+    ul:empty::before { content: "Nothing here yet."; color: var(--muted); font-style: italic; display: block; padding: .75rem 0; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: .5rem; border-bottom: 1px solid var(--border); text-align: left; }
+    .section { margin: 1rem 0; }
+    .section h2 { display: flex; align-items: center; gap: .5rem; }
+    .badge { background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: .1rem .5rem; font-size: .75rem; }
   </style>
 </head>
 <body>
-  <h1>HouseHolder — Tasks</h1>
-  <p class="muted" id="authStatus">Checking session…</p>
-  <p id="householdRow" hidden>
-    <label for="household" class="muted">Household</label>
-    <select id="household" aria-label="Household"></select>
-    <button type="button" id="newHouseholdBtn">New household</button>
-  </p>
+  <header class="app-header">
+    <div class="brand">
+      <span class="logo">HouseHolder</span>
+      <span class="tag">Household management</span>
+    </div>
+    <div class="auth-bar">
+      <p class="muted" id="authStatus" style="margin:0;">Checking session…</p>
+      <div id="householdRow" class="household-row" hidden>
+        <label for="household" class="muted">Household</label>
+        <select id="household" aria-label="Household"></select>
+        <button type="button" id="newHouseholdBtn" class="secondary">New household</button>
+      </div>
+      <p style="margin:0;"><a id="signin" href="/auth/freebuff/signin?returnTo=%2F" hidden>Sign in with Freebuff</a></p>
+      <form id="signoutForm" method="post" action="/auth/freebuff/signout" hidden style="margin:0;"><button type="submit" class="secondary">Sign out</button></form>
+    </div>
+  </header>
 
-  <details id="settingsSection" hidden>
-    <summary>Household settings</summary>
+  <section id="settingsSection" class="card section" hidden>
+    <h2>Household settings</h2>
     <form id="settingsForm" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;margin:0.5rem 0;">
       <input id="settingsName" type="text" placeholder="Name" aria-label="Household name" required />
       <input id="settingsCurrency" type="text" placeholder="Currency (USD)" aria-label="Currency" style="width:7rem;" />
@@ -57,10 +107,10 @@
     </form>
     <button type="button" id="exportBtn">Export data (JSON)</button>
     <button type="button" id="exportCsvBtn">Export tasks (CSV)</button>
-  </details>
+  </section>
 
-  <details id="membersSection" hidden>
-    <summary>Members &amp; invites</summary>
+  <section id="membersSection" class="card section" hidden>
+    <h2>Members &amp; invites</h2>
     <table id="membersTable" style="width:100%;border-collapse:collapse;margin:0.5rem 0;">
       <thead><tr><th scope="col" align="left">Member</th><th scope="col" align="left">Role</th><th scope="col"></th></tr></thead>
       <tbody id="membersBody"></tbody>
@@ -75,11 +125,11 @@
       <button type="submit">Invite</button>
     </form>
     <p id="inviteResult" class="muted" role="status" aria-live="polite"></p>
-  </details>
-  <p><a id="signin" href="/auth/freebuff/signin?returnTo=%2F" hidden>Sign in with Freebuff</a></p>
-  <form id="signoutForm" method="post" action="/auth/freebuff/signout" hidden><button type="submit">Sign out</button></form>
+  </section>
 
-  <form id="addForm" hidden>
+  <section id="tasksSection" class="card section">
+    <h2>Tasks</h2>
+    <form id="addForm" hidden>
     <input id="title" type="text" placeholder="New task title" aria-label="Task title" required />
     <select id="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
     <input id="due" type="datetime-local" title="Due date" aria-label="Due date" />
@@ -123,9 +173,10 @@
 
   <p id="status" class="muted" role="status" aria-live="polite"></p>
   <ul id="tasks"></ul>
+  </section>
 
-  <details id="budgetSection" hidden>
-    <summary>Budget</summary>
+  <section id="budgetSection" class="card section" hidden>
+    <h2>Budget</h2>
     <div class="monthBar">
       <button type="button" id="monthPrev" aria-label="Previous month">‹</button>
       <input id="budgetMonth" type="month" required aria-label="Budget month" />
@@ -133,6 +184,8 @@
     </div>
     <p class="muted" id="budgetSummary"></p>
     <p id="budgetAlerts" class="error" role="alert" aria-live="assertive" hidden></p>
+    <h2>Due bill reminders</h2>
+    <ul id="billReminderList"></ul>
     <form id="expenseForm">
       <input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="Amount" aria-label="Amount" required style="width:8rem;" />
       <select id="expenseCategory" aria-label="Category"></select>
@@ -167,10 +220,10 @@
     </form>
     <ul id="settlementList"></ul>
     <p id="budgetStatus" class="muted" role="status" aria-live="polite"></p>
-  </details>
+  </section>
 
-  <details id="inventorySection" hidden>
-    <summary>Inventory &amp; shopping</summary>
+  <section id="inventorySection" class="card section" hidden>
+    <h2>Inventory &amp; shopping</h2>
     <ul id="inventoryList"></ul>
     <form id="inventoryForm">
       <input id="invName" type="text" placeholder="Item name" aria-label="Item name" required />
@@ -185,10 +238,10 @@
     <button type="button" id="seedLowStockBtn">Add low-stock items</button>
     <ul id="shoppingList"></ul>
     <p id="inventoryStatus" class="muted" role="status" aria-live="polite"></p>
-  </details>
+  </section>
 
-  <details id="calendarSection" hidden>
-    <summary>Calendar &amp; reminders</summary>
+  <section id="calendarSection" class="card section" hidden>
+    <h2>Calendar &amp; reminders</h2>
     <ul id="calendarList"></ul>
     <form id="calendarForm">
       <input id="calTitle" type="text" placeholder="Event title" aria-label="Event title" required />
@@ -207,14 +260,14 @@
     <h2 style="font-size:1.1rem;">Due reminders</h2>
     <ul id="reminderList"></ul>
     <p id="calendarStatus" class="muted" role="status" aria-live="polite"></p>
-  </details>
+  </section>
 
-  <details id="notificationsSection" hidden>
-    <summary>Notifications (<span id="notifUnread" aria-live="polite">0</span> unread)</summary>
+  <section id="notificationsSection" class="card section" hidden>
+    <h2>Notifications (<span id="notifUnread" aria-live="polite">0</span> unread)</h2>
     <button type="button" id="notifReadAllBtn">Mark all read</button>
     <ul id="notificationList"></ul>
     <p id="notificationStatus" class="muted" role="status" aria-live="polite"></p>
-  </details>
+  </section>
 
   <script>
     const list = document.getElementById("tasks");
@@ -258,6 +311,7 @@
     const expensePayer = document.getElementById("expensePayer");
     const budgetSummary = document.getElementById("budgetSummary");
     const budgetAlerts = document.getElementById("budgetAlerts");
+    const billReminderList = document.getElementById("billReminderList");
     const limitForm = document.getElementById("limitForm");
     const limitCategory = document.getElementById("limitCategory");
     const budgetMonth = document.getElementById("budgetMonth");
@@ -959,6 +1013,34 @@
       }
     }
 
+    function renderBillReminders(reminders) {
+      billReminderList.innerHTML = "";
+      if (!reminders.length) {
+        billReminderList.innerHTML = "<li class='muted'>No due bill reminders.</li>";
+        return;
+      }
+      for (const r of reminders) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.className = "title";
+        name.textContent = `${money(r.amount_cents)} bill due ${r.date}` + (r.recurrence ? ` · repeats ${r.recurrence}` : "");
+        const ack = document.createElement("button");
+        ack.type = "button";
+        ack.className = "editBtn";
+        ack.textContent = "Acknowledge";
+        ack.addEventListener("click", async () => {
+          await fetch(`/api/households/${HID}/expenses/${r.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json", Origin: window.location.origin },
+            body: JSON.stringify({ reminded: true }),
+          });
+          loadBudget();
+        });
+        li.append(name, ack);
+        billReminderList.append(li);
+      }
+    }
+
     function renderSummary(summary) {
       if (!summary || !summary.month) return;
       const parts = (summary.by_category || []).map((r) => `${r.category || "Uncategorized"} ${money(r.total_cents)}`);
@@ -1023,13 +1105,14 @@
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
       try {
-        const [cats, expenses, summary, limits, balances, settlements] = await Promise.all([
+        const [cats, expenses, summary, limits, balances, settlements, billReminders] = await Promise.all([
           fetch(`/api/households/${HID}/categories`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/expenses`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/expenses/summary?month=${BUDGET_MONTH}`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/budgets?month=${BUDGET_MONTH}`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/balances`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/settlements`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/expenses?reminders=true`).then((r) => r.json()).catch(() => ({})),
         ]);
         CATEGORIES = cats.categories || [];
         EXPENSES = expenses.expenses || [];
@@ -1039,6 +1122,7 @@
         renderLimits(BUDGET_MONTH, limits.budgets || [], limits.alerts || []);
         renderBalances(balances.balances || []);
         renderSettlements(settlements.settlements || []);
+        renderBillReminders(billReminders.reminders || []);
         budgetSection.hidden = false;
         limitForm.hidden = !isOwner();
       } catch {
