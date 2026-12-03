@@ -337,14 +337,18 @@ async function resolveExpense(
       }))
     : (existing?.splits || []).map((s) => ({ user_id: s.user_id, value: s.share_value }));
 
-  // Parallelize independent lookups (combined queries).
-  const [firstCat, payerMem, memberRes] = await Promise.all([
-    categoryId === null
-      ? db.prepare("SELECT id FROM categories WHERE household_id = ? ORDER BY is_default DESC, id LIMIT 1").bind(householdId).first()
-      : Promise.resolve(null),
-    getMembership(db, householdId, payerId),
-    db.prepare("SELECT user_id FROM memberships WHERE household_id = ? AND active = 1").bind(householdId).all(),
-  ]);
+  // Batch the independent reads into a single round trip.
+  const readStmts: { sql: string; params?: any[] }[] = [];
+  const firstCatIdx = categoryId === null ? readStmts.length : -1;
+  if (categoryId === null) readStmts.push({ sql: "SELECT id FROM categories WHERE household_id = ? ORDER BY is_default DESC, id LIMIT 1", params: [householdId] });
+  const payerMemIdx = readStmts.length;
+  readStmts.push({ sql: "SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1", params: [householdId, payerId] });
+  const memberResIdx = readStmts.length;
+  readStmts.push({ sql: "SELECT user_id FROM memberships WHERE household_id = ? AND active = 1", params: [householdId] });
+  const batchRes = await db.batch(readStmts);
+  const firstCat = categoryId === null ? ((batchRes[firstCatIdx].results || [])[0] ?? null) : null;
+  const payerMem = (batchRes[payerMemIdx].results || [])[0] ?? null;
+  const memberRes = { results: batchRes[memberResIdx].results || [] };
   if (categoryId === null) {
     let fc = firstCat;
     if (!fc) {
@@ -1224,22 +1228,17 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (method === "GET" && !expenseId) {
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
-      const [membership, expenseRes, splitRes, receiptRes] = await Promise.all([
-        db.prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1").bind(hid, user.sub).first(),
-        db
-          .prepare(
-            `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? AND voided = 0 ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`,
-          )
-          .bind(hid, limit, offset)
-          .all(),
-        db
-          .prepare(
-            "SELECT s.expense_id, s.user_id, s.share_value, s.amount_cents FROM expense_splits s JOIN expenses e ON e.id = s.expense_id WHERE e.household_id = ? AND e.voided = 0 ORDER BY s.expense_id, s.user_id",
-          )
-          .bind(hid)
-          .all(),
-        db.prepare(`SELECT ${RECEIPT_COLUMNS} FROM receipts WHERE household_id = ? ORDER BY id`).bind(hid).all(),
+      // Single round trip: batch the parallel reads (membership, expenses, splits, receipts).
+      const batchRes = await db.batch([
+        { sql: "SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1", params: [hid, user.sub] },
+        { sql: `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? AND voided = 0 ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`, params: [hid, limit, offset] },
+        { sql: "SELECT s.expense_id, s.user_id, s.share_value, s.amount_cents FROM expense_splits s JOIN expenses e ON e.id = s.expense_id WHERE e.household_id = ? AND e.voided = 0 ORDER BY s.expense_id, s.user_id", params: [hid] },
+        { sql: `SELECT ${RECEIPT_COLUMNS} FROM receipts WHERE household_id = ? ORDER BY id`, params: [hid] },
       ]);
+      const membership = (batchRes[0].results || [])[0] ?? null;
+      const expenseRes = { results: batchRes[1].results || [] };
+      const splitRes = { results: batchRes[2].results || [] };
+      const receiptRes = { results: batchRes[3].results || [] };
       if (!membership) return forbidden();
       const expenses = (expenseRes.results || []) as any[];
       const splitsByExpense = new Map<number, SplitRow[]>();
@@ -1336,15 +1335,12 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (method === "PATCH" && expenseId) {
       if (!mem || mem.role === "guest") return forbidden();
       const body = await parseBody(request);
-      const [existing, splitRes] = await Promise.all([
-        db
-          .prepare(
-            "SELECT id, amount_cents, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by FROM expenses WHERE id = ? AND household_id = ? AND voided = 0",
-          )
-          .bind(expenseId, hid)
-          .first(),
-        db.prepare("SELECT user_id, share_value, amount_cents FROM expense_splits WHERE expense_id = ?").bind(expenseId).all(),
-      ]) as [any, any];
+      const patchReadBatch = await db.batch([
+        { sql: "SELECT id, amount_cents, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by FROM expenses WHERE id = ? AND household_id = ? AND voided = 0", params: [expenseId, hid] },
+        { sql: "SELECT user_id, share_value, amount_cents FROM expense_splits WHERE expense_id = ?", params: [expenseId] },
+      ]);
+      const existing = (patchReadBatch[0].results || [])[0] ?? null;
+      const splitRes = { results: patchReadBatch[1].results || [] };
       if (!existing) return notFound();
       if (mem.role !== "owner" && existing.created_by !== user.sub) return forbidden();
       const built = await resolveExpense(db, hid, user.sub, body, {
@@ -1475,10 +1471,12 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const expiringDays = expiringDaysRaw === null ? null : Number(expiringDaysRaw);
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
-      const [membership, itemRes] = await Promise.all([
-        db.prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1").bind(hid, user.sub).first(),
-        db.prepare(`SELECT ${INVENTORY_COLUMNS} FROM inventory_items WHERE household_id = ? ORDER BY name, id`).bind(hid).all(),
+      const invBatch = await db.batch([
+        { sql: "SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1", params: [hid, user.sub] },
+        { sql: `SELECT ${INVENTORY_COLUMNS} FROM inventory_items WHERE household_id = ? ORDER BY name, id`, params: [hid] },
       ]);
+      const membership = (invBatch[0].results || [])[0] ?? null;
+      const itemRes = { results: invBatch[1].results || [] };
       if (!membership) return forbidden();
       const res = itemRes;
       let items = ((res.results || []) as any[]).map(enrichItem);
