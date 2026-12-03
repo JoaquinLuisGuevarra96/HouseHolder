@@ -202,6 +202,13 @@ type SplitInput = { user_id: string; value: number };
 type SplitRow = { user_id: string; share_value: number; amount_cents: number };
 
 async function ensureCategories(db: Db, householdId: string): Promise<void> {
+  // Skip the seed insert when categories already exist (common case on the
+  // hot expense path) to avoid redundant writes + index maintenance.
+  const existing = await db
+    .prepare("SELECT 1 FROM categories WHERE household_id = ? LIMIT 1")
+    .bind(householdId)
+    .first();
+  if (existing) return;
   const values = DEFAULT_CATEGORIES.map(() => "(?, ?, 1)").join(", ");
   const params = DEFAULT_CATEGORIES.flatMap((name) => [householdId, name]);
   await db.prepare(`INSERT OR IGNORE INTO categories (household_id, name, is_default) VALUES ${values}`).bind(...params).run();
@@ -1258,9 +1265,10 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       ]);
       if (!built.ok) return validation(built.message);
       const draft = built.draft;
-      const info = await db
+      // RETURNING avoids a second round trip to fetch the inserted row.
+      const row = (await db
         .prepare(
-          "INSERT INTO expenses (household_id, amount_cents, currency, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+          `INSERT INTO expenses (household_id, amount_cents, currency, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?) RETURNING ${EXPENSE_COLUMNS}`,
         )
         .bind(
           hid,
@@ -1275,8 +1283,8 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
           remindAt,
           user.sub,
         )
-        .run();
-      const id = info.meta.last_row_id;
+        .first()) as any;
+      const id = row.id;
       // Batch the dependent writes (splits + audit) into a single round trip.
       const batchStmts: { sql: string; params?: any[] }[] = [];
       for (const split of draft.splits) {
@@ -1302,12 +1310,6 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
           await createNotification(db, split.user_id, hid, "expense.split", { expense_id: id, amount_cents: draft.amount_cents });
         }
       }
-      const row = (await db
-        .prepare(
-          `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = ?`,
-        )
-        .bind(id)
-        .first()) as any;
       return json({ expense: { ...row, splits: draft.splits } }, 201, PRIVATE);
     }
 
