@@ -1,4 +1,4 @@
-<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.2, V2)" (rev 6, synced 2026-12-02). -->
+<!-- Mirror of Freebuff doc artifact "HouseHolder — Requirements Traceability Matrix (v0.2, V2)" (rev 12, synced 2026-12-03). -->
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231b1-8746-78b6-8498-b9683cd679a8 -->
 
@@ -89,9 +89,9 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | NFR-009 | audit | [int] membership/role/expense changes logged |
 | NFR-010 | i18n | deferred (English only V2) |
 
-## Coverage by existing tests (v1)
+## Coverage by existing tests
 
-Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` (Worker/D1), `src/server/tasks.test.ts` (Bun dev server).
+Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` (Worker/D1), `src/core/handler.test.ts` (in-memory handler), `src/server/tasks.test.ts` (Bun dev server).
 
 | Req | Covering tests | Notes |
 |---|---|---|
@@ -108,7 +108,22 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 | NFR-001 | tasks.test.ts; worker; parity | unauth → 401, foreign-origin writes → 403, health |
 | NFR-002 | tasks.test.ts; worker; parity | cross-household 403, separate households, no task leakage |
 | NFR-007 | handler.test.ts | JSON/CSV export endpoint |
-| NFR-009 | handler.test.ts | audit_log writes on role/remove/invite/settings |
+| NFR-009 | handler.test.ts | audit_log writes on role/remove/invite/settings, plus `expense.create`/`expense.update`/`expense.void` and `settlement.create`/`settlement.delete` |
+| FR-020 | `handler.test.ts` (budget suite); parity (budgetScenario) | create → 201 with splits summing to the amount; PATCH edit recomputes splits; delete voids (row and splits kept) → 204 then 404; audit `expense.create`/`expense.update`/`expense.void` |
+| FR-021 | parity (budgetScenario); `handler.test.ts` | default categories seeded once (parity asserts the six names); custom category create 201 with `is_default: 0`; duplicate (case-insensitive) → 409 `category_exists` |
+| FR-022 | `handler.test.ts` (budget suite) | equal (default), percent and shares splits; percent ≠ 100 and amount splits that miss the total → 400; odd cent goes to the payer (334/333/333 of 1000) |
+| FR-023 | `handler.test.ts` (recurring bill test); parity (n/a) | advance generates next monthly instance; non-recurring advance → 400 |
+| FR-024 | `handler.test.ts`; parity (budgetScenario) | monthly total; by-category totals (parity: Food 1000, Rent 301); voided expenses excluded from list, summary and balances |
+| FR-025 | `handler.test.ts`; parity (budgetScenario) | net = paid − owed per member; parity asserts owner +400 / member −400, recomputed after delete |
+| FR-026 | `handler.test.ts` ("budget limits raise an over-limit alert (FR-026)"); parity (budgetScenario) | limit POST 201, duplicate 409, member write 403, PATCH 200, DELETE 204/404, over-limit alert in GET /budgets |
+| FR-060 | `handler.test.ts` ("receipts: upload, download, delete (FR-060)"); `worker.test.ts` ("worker receipts (FR-060)"); parity (receiptScenario) | upload 201 with metadata; invalid/missing file 400; guest 403; download streams bytes/content-type; non-owner/non-uploader delete 403; owner/uploader delete 204 then 404 |
+| FR-030 | `handler.test.ts` (inventory test); parity (inventoryScenario) | add item 201, quantity >= 0 validation, guest read-only, delete 204 |
+| FR-031 | `handler.test.ts` (inventory test); parity (inventoryScenario) | low_stock flag when quantity <= threshold; expiring within 7 days; low_stock filter |
+| FR-032 | `handler.test.ts` (inventory test); parity (inventoryScenario) | shopping list create/check-off; from_low_stock seed skips duplicates; checked filter |
+| FR-040 | `handler.test.ts` (calendar test); parity (calendarScenario) | create event 201; range filter; guest read-only; delete 204 |
+| FR-041 | `handler.test.ts` (calendar test); parity (calendarScenario) | remind_at; reminders list due now; mark reminded; reminder_due flag |
+| FR-042 | `handler.test.ts` (calendar test); parity (calendarScenario) | recurrence weekly; advance generates next instance; non-recurring advance → 400 |
+| FR-070 | `handler.test.ts` (notifications test) | create via expense split; unread count; mark read; read-all; foreign user 404 |
 
 ### Partial / not yet covered (v1)
 | Req | Status | Reason |
@@ -127,4 +142,6 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 
 ---
 
-**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope (shipped): household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope (in progress): FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072. NFR-010 deferred (English only V2). V2 modules not yet implemented or tested.
+**Tier scope (mission "Do tier 1 and 2"):** Tier 1 = FR-070 (in-app notifications); Tier 2 = FR-023 (recurring bills). Both implemented and tested 2026-12-03.
+
+**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope (shipped): household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope (in progress): FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072. NFR-010 deferred (English only V2). The V2 budget module (FR-020–FR-026) is implemented and tested (2026-12-03); inventory and calendar are implemented and tested (2026-12-03); notifications (FR-070) implemented and tested (2026-12-03); receipts (FR-060) implemented and tested (2026-12-03) with automated handler, Worker, and parity coverage.
