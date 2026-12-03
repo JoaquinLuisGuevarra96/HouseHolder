@@ -642,3 +642,143 @@ describe("Bun/Worker DB adapter parity (receipts)", () => {
     expect(results[6].status).toBe(404);
   }, 20000);
 });
+
+async function notificationTriggerScenario(db: Db): Promise<Result[]> {
+  const results: Result[] = [await request(db, "/api/me", owner)];
+  await db
+    .prepare("INSERT INTO memberships (household_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)")
+    .bind(HID, "member", "member", "2026-01-01 00:00:00")
+    .run();
+
+  const task = await request(db, `/api/households/${HID}/tasks`, owner, jsonInit("POST", { title: "T", assignee_id: "member" }));
+  results.push(task);
+  results.push(await request(db, "/api/notifications", member));
+
+  const inv = await request(db, `/api/households/${HID}/inventory`, owner, jsonInit("POST", { name: "Milk", quantity: 1, unit: "L", low_stock_threshold: 2 }));
+  results.push(inv);
+  results.push(await request(db, "/api/notifications", owner));
+
+  const ev = await request(db, `/api/households/${HID}/calendar`, owner, jsonInit("POST", { title: "Standup", start_at: "2026-12-10T10:00:00Z", remind_at: "2020-01-01T00:00:00.000Z" }));
+  results.push(ev);
+  results.push(await request(db, `/api/households/${HID}/calendar?reminders=true`, owner));
+  results.push(await request(db, "/api/notifications", owner));
+
+  const invite = await request(db, `/api/households/${HID}/invites`, owner, jsonInit("POST", { role: "member" }));
+  results.push(invite);
+  const token = (invite.body as any)?.invite?.id;
+  results.push(await request(db, `/api/invites/${token}/accept`, guest, postInit()));
+  results.push(await request(db, "/api/notifications", owner));
+
+  const cats = await request(db, `/api/households/${HID}/categories`, owner);
+  results.push(cats);
+  const foodId = (cats.body as any).categories[0].id;
+  const exp = await request(db, `/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 1000, date: "2026-12-02", category_id: foodId }));
+  results.push(exp);
+  results.push(await request(db, "/api/notifications", member));
+  results.push(await request(db, "/api/notifications", owner));
+
+  return results;
+}
+
+async function categoryFilterScenario(db: Db): Promise<Result[]> {
+  const results: Result[] = [await request(db, "/api/me", owner)];
+  await db
+    .prepare("INSERT INTO memberships (household_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)")
+    .bind(HID, "member", "member", "2026-01-01 00:00:00")
+    .run();
+  const cats = await request(db, `/api/households/${HID}/categories`, owner);
+  results.push(cats);
+  const foodId = (cats.body as any).categories.find((c: any) => c.name === "Food").id;
+  const pets = await request(db, `/api/households/${HID}/categories`, owner, jsonInit("POST", { name: "Pets" }));
+  results.push(pets);
+  const petsId = (pets.body as any).category.id;
+  const unused = await request(db, `/api/households/${HID}/categories`, owner, jsonInit("POST", { name: "Unused" }));
+  results.push(unused);
+  const unusedId = (unused.body as any).category.id;
+  results.push(await request(db, `/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 100, date: "2026-12-01", category_id: foodId, payer_id: "owner" })));
+  results.push(await request(db, `/api/households/${HID}/expenses`, owner, jsonInit("POST", { amount_cents: 200, date: "2026-12-02", category_id: petsId, payer_id: "member" })));
+  results.push(await request(db, `/api/households/${HID}/expenses?category=${petsId}`, owner));
+  results.push(await request(db, `/api/households/${HID}/expenses?payer=member`, owner));
+  results.push(await request(db, `/api/households/${HID}/expenses?from=2026-12-02&to=2026-12-02`, owner));
+  results.push(await request(db, `/api/households/${HID}/categories/${unusedId}`, owner, deleteInit()));
+  results.push(await request(db, `/api/households/${HID}/categories/${petsId}`, owner, deleteInit()));
+  results.push(await request(db, `/api/households/${HID}/categories/${foodId}`, owner, deleteInit()));
+  return results;
+}
+
+describe("Bun/Worker DB adapter parity (categories and expense filters)", () => {
+  test("category delete and expense list filters match on both adapters (FR-020, FR-021)", async () => {
+    const results = await expectParity(categoryFilterScenario);
+    expect(results[2].status).toBe(201);
+    expect(results[3].status).toBe(201);
+    expect((results[6].body as any).expenses).toHaveLength(1);
+    expect((results[6].body as any).expenses[0].category_id).toBe((results[2].body as any).category.id);
+    expect((results[7].body as any).expenses).toHaveLength(1);
+    expect((results[7].body as any).expenses[0].payer_id).toBe("member");
+    expect((results[8].body as any).expenses).toHaveLength(1);
+    expect(results[9].status).toBe(204);
+    expect(results[10].status).toBe(409);
+    expect(results[11].status).toBe(409);
+  }, 30000);
+});
+
+async function billReminderScenario(db: Db): Promise<Result[]> {
+  const results: Result[] = [await request(db, "/api/me", owner)];
+  const cats = await request(db, `/api/households/${HID}/categories`, owner);
+  results.push(cats);
+  const foodId = (cats.body as any).categories[0].id;
+  const bill = await request(db, `/api/households/${HID}/expenses`, owner, jsonInit("POST", {
+    amount_cents: 500,
+    date: "2026-12-02",
+    category_id: foodId,
+    recurrence: "monthly",
+    remind_at: new Date(Date.now() - 1000).toISOString(),
+  }));
+  results.push(bill);
+  const expenseId = (bill.body as any).expense.id;
+  results.push(await request(db, `/api/households/${HID}/expenses`, owner));
+  results.push(await request(db, `/api/households/${HID}/expenses?reminders=true`, owner));
+  results.push(await request(db, "/api/notifications", owner));
+  results.push(await request(db, `/api/households/${HID}/expenses?reminders=true`, owner));
+  results.push(await request(db, `/api/households/${HID}/expenses/${expenseId}`, owner, jsonInit("PATCH", { reminded: true })));
+  results.push(await request(db, `/api/households/${HID}/expenses?reminders=true`, owner));
+  return results;
+}
+
+describe("Bun/Worker DB adapter parity (bill reminders)", () => {
+  test("due bill reminders and notifications match on both adapters (FR-023, FR-070)", async () => {
+    const results = await expectParity(billReminderScenario);
+    expect(results[2].status).toBe(201);
+    expect((results[3].body as any).expenses[0].reminder_due).toBe(true);
+    expect((results[4].body as any).reminders).toHaveLength(1);
+    expect((results[5].body as any).notifications).toHaveLength(1);
+    expect((results[5].body as any).notifications[0].type).toBe("bill.reminder");
+    expect((results[6].body as any).reminders).toHaveLength(1);
+    expect(results[7].status).toBe(200);
+    expect((results[8].body as any).reminders).toHaveLength(0);
+  }, 20000);
+});
+
+describe("Bun/Worker DB adapter parity (notifications)", () => {
+  test("notification triggers fire on both adapters (FR-070)", async () => {
+    const results = await expectParity(notificationTriggerScenario);
+    expect(results[1].status).toBe(201);
+    expect((results[2].body as any).notifications).toHaveLength(1);
+    expect((results[2].body as any).notifications[0].type).toBe("task.assigned");
+    expect(results[3].status).toBe(201);
+    expect((results[4].body as any).notifications).toHaveLength(1);
+    expect((results[4].body as any).notifications[0].type).toBe("inventory.low_stock");
+    expect(results[5].status).toBe(201);
+    expect(results[6].status).toBe(200);
+    expect((results[7].body as any).notifications).toHaveLength(2);
+    expect((results[7].body as any).notifications.some((n: any) => n.type === "reminder.due")).toBe(true);
+    expect(results[8].status).toBe(201);
+    expect(results[9].status).toBe(200);
+    expect((results[10].body as any).notifications).toHaveLength(3);
+    expect((results[10].body as any).notifications.some((n: any) => n.type === "invite.accepted")).toBe(true);
+    expect(results[12].status).toBe(201);
+    expect((results[13].body as any).notifications).toHaveLength(2);
+    expect((results[13].body as any).notifications.some((n: any) => n.type === "expense.split")).toBe(true);
+    expect((results[14].body as any).notifications).toHaveLength(3);
+  }, 30000);
+});
