@@ -10,8 +10,15 @@
     h1 { font-size: 1.5rem; }
     .muted { color: #666; font-size: 0.9rem; }
     form { display: flex; gap: 0.5rem; margin: 1rem 0; flex-wrap: wrap; align-items: center; }
-    input, select, button { padding: 0.5rem 0.75rem; font-size: 1rem; }
-    input#title { flex: 1; min-width: 200px; }
+    input, select, button { padding: 0.5rem 0.75rem; font-size: 1rem; min-height: 2.75rem; }
+    input#title { flex: 1; min-width: 0; }
+    @media (max-width: 640px) {
+      body { padding: 1rem; }
+      form, .filters { gap: 0.75rem; }
+      input, select, button { width: 100%; box-sizing: border-box; }
+      input#title, #expenseAmount, #limitAmount, #settleAmount { width: 100%; }
+      table { display: block; overflow-x: auto; max-width: 100%; }
+    }
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.6rem 0; border-bottom: 1px solid #ddd; }
     li .title { flex: 1; }
@@ -23,8 +30,9 @@
     .prio.high { background: #fde2e1; color: #a3282a; }
     .overdue { color: #c00; font-weight: 600; }
     .filters { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0.5rem 0 1rem; }
+    .monthBar { display: flex; gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
     .error { color: #c00; }
-    .editBtn { padding: 0.2rem 0.5rem; font-size: 0.8rem; }
+    .editBtn { padding: 0.35rem 0.6rem; font-size: 0.85rem; min-height: 2.25rem; }
     .editForm { flex-basis: 100%; display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; margin: 0.25rem 0 0; }
     .editForm input, .editForm select, .editForm button { padding: 0.35rem 0.5rem; font-size: 0.9rem; }
   </style>
@@ -34,17 +42,17 @@
   <p class="muted" id="authStatus">Checking session…</p>
   <p id="householdRow" hidden>
     <label for="household" class="muted">Household</label>
-    <select id="household"></select>
+    <select id="household" aria-label="Household"></select>
     <button type="button" id="newHouseholdBtn">New household</button>
   </p>
 
   <details id="settingsSection" hidden>
     <summary>Household settings</summary>
     <form id="settingsForm" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;margin:0.5rem 0;">
-      <input id="settingsName" type="text" placeholder="Name" required />
-      <input id="settingsCurrency" type="text" placeholder="Currency (USD)" style="width:7rem;" />
-      <input id="settingsTz" type="text" placeholder="Timezone (e.g. UTC)" style="width:11rem;" />
-      <select id="settingsWeekStart"><option value="monday">Monday</option><option value="sunday">Sunday</option></select>
+      <input id="settingsName" type="text" placeholder="Name" aria-label="Household name" required />
+      <input id="settingsCurrency" type="text" placeholder="Currency (USD)" aria-label="Currency" style="width:7rem;" />
+      <input id="settingsTz" type="text" placeholder="Timezone (e.g. UTC)" aria-label="Timezone" style="width:11rem;" />
+      <select id="settingsWeekStart" aria-label="Week starts"><option value="monday">Monday</option><option value="sunday">Sunday</option></select>
       <button type="submit">Save settings</button>
     </form>
     <button type="button" id="exportBtn">Export data (JSON)</button>
@@ -54,7 +62,7 @@
   <details id="membersSection" hidden>
     <summary>Members &amp; invites</summary>
     <table id="membersTable" style="width:100%;border-collapse:collapse;margin:0.5rem 0;">
-      <thead><tr><th align="left">Member</th><th align="left">Role</th><th></th></tr></thead>
+      <thead><tr><th scope="col" align="left">Member</th><th scope="col" align="left">Role</th><th scope="col"></th></tr></thead>
       <tbody id="membersBody"></tbody>
     </table>
     <form id="inviteForm" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
@@ -66,21 +74,21 @@
       </select>
       <button type="submit">Invite</button>
     </form>
-    <p id="inviteResult" class="muted"></p>
+    <p id="inviteResult" class="muted" role="status" aria-live="polite"></p>
   </details>
   <p><a id="signin" href="/auth/freebuff/signin?returnTo=%2F" hidden>Sign in with Freebuff</a></p>
   <form id="signoutForm" method="post" action="/auth/freebuff/signout" hidden><button type="submit">Sign out</button></form>
 
   <form id="addForm" hidden>
-    <input id="title" type="text" placeholder="New task title" required />
-    <select id="assignee"><option value="">Unassigned</option></select>
-    <input id="due" type="datetime-local" title="Due date" />
-    <select id="priority">
+    <input id="title" type="text" placeholder="New task title" aria-label="Task title" required />
+    <select id="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
+    <input id="due" type="datetime-local" title="Due date" aria-label="Due date" />
+    <select id="priority" aria-label="Priority">
       <option value="low">Low</option>
       <option value="medium" selected>Medium</option>
       <option value="high">High</option>
     </select>
-    <select id="recurrence" title="Repeat">
+    <select id="recurrence" title="Repeat" aria-label="Repeat">
       <option value="none" selected>Does not repeat</option>
       <option value="daily">Daily</option>
       <option value="weekly">Weekly</option>
@@ -90,22 +98,22 @@
   </form>
 
   <div class="filters" id="filters" hidden>
-    <select id="filterAssignee">
+    <select id="filterAssignee" aria-label="Filter by assignee">
       <option value="">All assignees</option>
       <option value="unassigned">Unassigned</option>
     </select>
-    <select id="filterStatus">
+    <select id="filterStatus" aria-label="Filter by status">
       <option value="">All statuses</option>
       <option value="open">Open</option>
       <option value="done">Done</option>
     </select>
-    <select id="filterPriority">
+    <select id="filterPriority" aria-label="Filter by priority">
       <option value="">Any priority</option>
       <option value="low">Low</option>
       <option value="medium">Medium</option>
       <option value="high">High</option>
     </select>
-    <select id="filterDue">
+    <select id="filterDue" aria-label="Filter by due date">
       <option value="">Any due date</option>
       <option value="overdue">Overdue</option>
       <option value="today">Today</option>
@@ -113,31 +121,99 @@
     </select>
   </div>
 
-  <p id="status" class="muted"></p>
+  <p id="status" class="muted" role="status" aria-live="polite"></p>
   <ul id="tasks"></ul>
 
   <details id="budgetSection" hidden>
     <summary>Budget</summary>
+    <div class="monthBar">
+      <button type="button" id="monthPrev" aria-label="Previous month">‹</button>
+      <input id="budgetMonth" type="month" required aria-label="Budget month" />
+      <button type="button" id="monthNext" aria-label="Next month">›</button>
+    </div>
+    <p class="muted" id="budgetSummary"></p>
+    <p id="budgetAlerts" class="error" role="alert" aria-live="assertive" hidden></p>
     <form id="expenseForm">
-      <input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="Amount" required style="width:8rem;" />
+      <input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="Amount" aria-label="Amount" required style="width:8rem;" />
       <select id="expenseCategory" aria-label="Category"></select>
       <input id="expenseDate" type="date" required aria-label="Date" />
       <select id="expensePayer" aria-label="Paid by"></select>
+      <select id="expenseRecurrence" aria-label="Repeat">
+        <option value="none" selected>Does not repeat</option>
+        <option value="daily">Daily</option>
+        <option value="weekly">Weekly</option>
+        <option value="monthly">Monthly</option>
+      </select>
+      <input id="expenseRemind" type="datetime-local" aria-label="Remind at" />
       <button type="submit">Add expense</button>
     </form>
-    <p class="muted" id="budgetSummary"></p>
-    <p id="budgetAlerts" class="error" hidden></p>
     <form id="limitForm">
       <select id="limitCategory" aria-label="Budget category"></select>
-      <input id="limitMonth" type="month" required aria-label="Budget month" />
-      <input id="limitAmount" type="number" min="0.01" step="0.01" placeholder="Limit" required style="width:8rem;" />
+      <input id="limitAmount" type="number" min="0.01" step="0.01" placeholder="Limit" aria-label="Limit amount" required style="width:8rem;" />
       <button type="submit">Set limit</button>
     </form>
     <ul id="limitList"></ul>
     <ul id="expenseList"></ul>
     <h2 style="font-size:1.1rem;">Balances</h2>
     <ul id="balanceList"></ul>
-    <p id="budgetStatus" class="muted"></p>
+    <h2 style="font-size:1.1rem;">Settle up</h2>
+    <form id="settleForm">
+      <select id="settleFrom" aria-label="Paid by"></select>
+      <span class="muted">pays</span>
+      <select id="settleTo" aria-label="Paid to"></select>
+      <input id="settleAmount" type="number" min="0.01" step="0.01" placeholder="Amount" aria-label="Settlement amount" required style="width:8rem;" />
+      <input id="settleDate" type="date" required aria-label="Payment date" />
+      <button type="submit">Record payment</button>
+    </form>
+    <ul id="settlementList"></ul>
+    <p id="budgetStatus" class="muted" role="status" aria-live="polite"></p>
+  </details>
+
+  <details id="inventorySection" hidden>
+    <summary>Inventory &amp; shopping</summary>
+    <ul id="inventoryList"></ul>
+    <form id="inventoryForm">
+      <input id="invName" type="text" placeholder="Item name" aria-label="Item name" required />
+      <input id="invQty" type="number" min="0" step="0.01" placeholder="Qty" aria-label="Quantity" required style="width:6rem;" />
+      <input id="invUnit" type="text" placeholder="Unit" aria-label="Unit" required style="width:6rem;" />
+      <input id="invLocation" type="text" placeholder="Location" aria-label="Location" style="width:8rem;" />
+      <input id="invExpiry" type="date" aria-label="Expiry" />
+      <input id="invThreshold" type="number" min="0" step="0.01" placeholder="Low-stock at" aria-label="Low-stock threshold" style="width:7rem;" />
+      <button type="submit">Add item</button>
+    </form>
+    <h2 style="font-size:1.1rem;">Shopping list</h2>
+    <button type="button" id="seedLowStockBtn">Add low-stock items</button>
+    <ul id="shoppingList"></ul>
+    <p id="inventoryStatus" class="muted" role="status" aria-live="polite"></p>
+  </details>
+
+  <details id="calendarSection" hidden>
+    <summary>Calendar &amp; reminders</summary>
+    <ul id="calendarList"></ul>
+    <form id="calendarForm">
+      <input id="calTitle" type="text" placeholder="Event title" aria-label="Event title" required />
+      <input id="calStart" type="datetime-local" required aria-label="Start" />
+      <input id="calEnd" type="datetime-local" aria-label="End" />
+      <label class="muted"><input id="calAllDay" type="checkbox" /> All day</label>
+      <select id="calRecurrence" aria-label="Repeat">
+        <option value="none" selected>Does not repeat</option>
+        <option value="daily">Daily</option>
+        <option value="weekly">Weekly</option>
+        <option value="monthly">Monthly</option>
+      </select>
+      <input id="calRemind" type="datetime-local" aria-label="Remind at" />
+      <button type="submit">Add event</button>
+    </form>
+    <h2 style="font-size:1.1rem;">Due reminders</h2>
+    <ul id="reminderList"></ul>
+    <p id="calendarStatus" class="muted" role="status" aria-live="polite"></p>
+  </details>
+
+  <details id="notificationsSection" hidden>
+    <summary>Notifications (<span id="notifUnread" aria-live="polite">0</span> unread)</summary>
+    <button type="button" id="notifReadAllBtn">Mark all read</button>
+    <ul id="notificationList"></ul>
+    <p id="notificationStatus" class="muted" role="status" aria-live="polite"></p>
   </details>
 
   <script>
@@ -184,18 +260,58 @@
     const budgetAlerts = document.getElementById("budgetAlerts");
     const limitForm = document.getElementById("limitForm");
     const limitCategory = document.getElementById("limitCategory");
-    const limitMonth = document.getElementById("limitMonth");
+    const budgetMonth = document.getElementById("budgetMonth");
+    const monthPrev = document.getElementById("monthPrev");
+    const monthNext = document.getElementById("monthNext");
     const limitAmount = document.getElementById("limitAmount");
     const limitList = document.getElementById("limitList");
     const expenseList = document.getElementById("expenseList");
     const balanceList = document.getElementById("balanceList");
+    const settleForm = document.getElementById("settleForm");
+    const settleFrom = document.getElementById("settleFrom");
+    const settleTo = document.getElementById("settleTo");
+    const settleAmount = document.getElementById("settleAmount");
+    const settleDate = document.getElementById("settleDate");
+    const settlementList = document.getElementById("settlementList");
     const budgetStatus = document.getElementById("budgetStatus");
+    const inventorySection = document.getElementById("inventorySection");
+    const inventoryList = document.getElementById("inventoryList");
+    const inventoryForm = document.getElementById("inventoryForm");
+    const invName = document.getElementById("invName");
+    const invQty = document.getElementById("invQty");
+    const invUnit = document.getElementById("invUnit");
+    const invLocation = document.getElementById("invLocation");
+    const invExpiry = document.getElementById("invExpiry");
+    const invThreshold = document.getElementById("invThreshold");
+    const shoppingList = document.getElementById("shoppingList");
+    const seedLowStockBtn = document.getElementById("seedLowStockBtn");
+    const inventoryStatus = document.getElementById("inventoryStatus");
+    const calendarSection = document.getElementById("calendarSection");
+    const calendarList = document.getElementById("calendarList");
+    const calendarForm = document.getElementById("calendarForm");
+    const calTitle = document.getElementById("calTitle");
+    const calStart = document.getElementById("calStart");
+    const calEnd = document.getElementById("calEnd");
+    const calAllDay = document.getElementById("calAllDay");
+    const calRecurrence = document.getElementById("calRecurrence");
+    const calRemind = document.getElementById("calRemind");
+    const reminderList = document.getElementById("reminderList");
+    const calendarStatus = document.getElementById("calendarStatus");
+    const notificationsSection = document.getElementById("notificationsSection");
+    const notificationList = document.getElementById("notificationList");
+    const notificationStatus = document.getElementById("notificationStatus");
+    const notifUnread = document.getElementById("notifUnread");
+    const notifReadAllBtn = document.getElementById("notifReadAllBtn");
+    const expenseRecurrence = document.getElementById("expenseRecurrence");
+    const expenseRemind = document.getElementById("expenseRemind");
 
     let HID = null;
     let MYSUB = null;
     let MEMBERS = [];
     let HOUSEHOLDS = [];
     let CATEGORIES = [];
+    let EXPENSES = [];
+    let BUDGET_MONTH = new Date().toISOString().slice(0, 7);
     const HOUSEHOLD_KEY = "hh.household";
 
     function labelFor(userId) {
@@ -244,7 +360,7 @@
     }
 
     function populateMembers() {
-      for (const select of [assigneeSelect, filterAssignee, expensePayer]) {
+      for (const select of [assigneeSelect, filterAssignee, expensePayer, settleFrom, settleTo]) {
         for (const option of select.querySelectorAll("option[data-member]")) option.remove();
       }
       for (const m of MEMBERS) {
@@ -252,8 +368,17 @@
         addMemberOption(assigneeSelect, label, m.user_id);
         addMemberOption(filterAssignee, label, m.user_id);
         addMemberOption(expensePayer, label, m.user_id);
+        addMemberOption(settleFrom, label, m.user_id);
+        addMemberOption(settleTo, label, m.user_id);
       }
       if (!expensePayer.value) expensePayer.value = MYSUB || "";
+      if (!settleFrom.value) settleFrom.value = MYSUB || "";
+      if (!settleTo.value || settleTo.value === settleFrom.value) {
+        const other = MEMBERS.find((m) => m.user_id !== settleFrom.value);
+        settleTo.value = other ? other.user_id : "";
+      }
+      // A one-member household has nobody to settle with.
+      settleForm.hidden = MEMBERS.length < 2;
     }
 
     function isOwner() {
@@ -402,9 +527,15 @@
         populateHouseholds();
         await loadMembers();
         expenseDate.value = new Date().toISOString().slice(0, 10);
-        limitMonth.value = new Date().toISOString().slice(0, 7);
+        settleDate.value = new Date().toISOString().slice(0, 10);
         budgetSection.hidden = false;
         loadBudget();
+        inventorySection.hidden = false;
+        loadInventory();
+        calendarSection.hidden = false;
+        loadCalendar();
+        notificationsSection.hidden = false;
+        loadNotifications();
         if (new URLSearchParams(location.search).get("invite")) {
           await acceptInviteFromUrl();
         }
@@ -428,6 +559,9 @@
         MEMBERS = [];
         CATEGORIES = [];
         budgetSection.hidden = true;
+        inventorySection.hidden = true;
+        calendarSection.hidden = true;
+        notificationsSection.hidden = true;
         list.innerHTML = "<li class='muted'>Sign in to view tasks.</li>";
       }
     }
@@ -568,6 +702,7 @@
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.checked = t.status === "done";
+        cb.setAttribute("aria-label", `Mark ${t.title} as done`);
         cb.addEventListener("change", () => toggle(t.id, cb.checked));
         const title = document.createElement("span");
         title.className = "title";
@@ -635,10 +770,102 @@
       if (currentLimit) limitCategory.value = currentLimit;
     }
 
-    function renderExpenses(expenses) {
+    function expenseEditForm(expense, li, editBtn) {
+      const form = document.createElement("form");
+      form.className = "editForm";
+
+      const amount = document.createElement("input");
+      amount.type = "number";
+      amount.min = "0.01";
+      amount.step = "0.01";
+      amount.required = true;
+      amount.value = (expense.amount_cents / 100).toFixed(2);
+      amount.setAttribute("aria-label", "Amount");
+
+      const category = document.createElement("select");
+      category.setAttribute("aria-label", "Category");
+      for (const c of CATEGORIES) {
+        const option = document.createElement("option");
+        option.value = String(c.id);
+        option.textContent = c.name;
+        category.append(option);
+      }
+      category.value = String(expense.category_id);
+
+      const date = document.createElement("input");
+      date.type = "date";
+      date.required = true;
+      date.value = expense.date;
+      date.setAttribute("aria-label", "Date");
+
+      const recurrence = document.createElement("select");
+      recurrence.setAttribute("aria-label", "Repeat");
+      for (const value of ["none", "daily", "weekly", "monthly"]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value === "none" ? "Does not repeat" : value.charAt(0).toUpperCase() + value.slice(1);
+        recurrence.append(option);
+      }
+      recurrence.value = expense.recurrence || "none";
+
+      const remind = document.createElement("input");
+      remind.type = "datetime-local";
+      remind.setAttribute("aria-label", "Remind at");
+      remind.value = expense.remind_at ? expense.remind_at.slice(0, 16).replace(" ", "T") : "";
+
+      const save = document.createElement("button");
+      save.type = "submit";
+      save.textContent = "Save";
+
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "Cancel";
+      cancel.addEventListener("click", () => {
+        form.remove();
+        li.classList.remove("editing");
+        editBtn.hidden = false;
+      });
+
+      form.append(amount, category, date, recurrence, remind, save, cancel);
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        save.disabled = true;
+        budgetStatus.textContent = "";
+        budgetStatus.className = "muted";
+        try {
+          const res = await fetch(`/api/households/${HID}/expenses/${expense.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              amount_cents: Math.round(Number(amount.value) * 100),
+              category_id: Number(category.value),
+              date: date.value,
+              recurrence: recurrence.value,
+              remind_at: remind.value || null,
+            }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            budgetStatus.textContent = data?.error?.message || "Failed to update expense.";
+            budgetStatus.className = "error";
+            return;
+          }
+          loadBudget();
+        } catch {
+          budgetStatus.textContent = "Failed to update expense.";
+          budgetStatus.className = "error";
+        } finally {
+          save.disabled = false;
+        }
+      });
+      return form;
+    }
+
+    function renderExpenses() {
+      const expenses = EXPENSES.filter((e) => e.date.slice(0, 7) === BUDGET_MONTH);
       expenseList.innerHTML = "";
       if (!expenses.length) {
-        expenseList.innerHTML = "<li class='muted'>No expenses yet.</li>";
+        expenseList.innerHTML = `<li class='muted'>No expenses in ${BUDGET_MONTH}.</li>`;
         return;
       }
       for (const e of expenses) {
@@ -648,14 +875,86 @@
         amount.textContent = `${money(e.amount_cents)} · ${categoryName(e.category_id)}`;
         const meta = document.createElement("span");
         meta.className = "meta";
-        meta.textContent = `${labelFor(e.payer_id)} · ${e.date}`;
+        meta.textContent = `${labelFor(e.payer_id)} · ${e.date}` + (e.recurrence ? ` · repeats ${e.recurrence}` : "");
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "editBtn";
+        edit.textContent = "Edit";
+        edit.setAttribute("aria-label", `Edit expense ${e.id}`);
+        edit.addEventListener("click", () => {
+          edit.hidden = true;
+          li.classList.add("editing");
+          li.append(expenseEditForm(e, li, edit));
+        });
         const del = document.createElement("button");
         del.type = "button";
         del.className = "editBtn";
         del.textContent = "Delete";
         del.setAttribute("aria-label", `Delete expense ${e.id}`);
         del.addEventListener("click", () => deleteExpense(e.id));
-        li.append(amount, meta, del);
+        if (e.recurrence && e.recurrence !== "none") {
+          const adv = document.createElement("button");
+          adv.type = "button";
+          adv.className = "editBtn";
+          adv.textContent = "Next";
+          adv.addEventListener("click", async () => {
+            const res = await fetch(`/api/households/${HID}/expenses/${e.id}/advance`, { method: "POST", headers: { Origin: window.location.origin } });
+            if (!res.ok) { budgetStatus.textContent = "Failed to advance expense."; budgetStatus.className = "error"; return; }
+            loadBudget();
+          });
+          li.append(adv);
+        }
+        const receiptStatus = document.createElement("span");
+        receiptStatus.className = "muted";
+        for (const r of e.receipts || []) {
+          const link = document.createElement("a");
+          link.href = `/api/households/${HID}/receipts/${r.id}`;
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.textContent = r.filename || "Download receipt";
+          link.setAttribute("aria-label", `Download receipt ${r.filename || r.id}`);
+          const delReceipt = document.createElement("button");
+          delReceipt.type = "button";
+          delReceipt.className = "editBtn";
+          delReceipt.textContent = "Delete receipt";
+          delReceipt.addEventListener("click", async () => {
+            const res = await fetch(`/api/households/${HID}/receipts/${r.id}`, { method: "DELETE" });
+            if (!res.ok) {
+              receiptStatus.textContent = "Failed to delete receipt.";
+              receiptStatus.className = "error";
+              return;
+            }
+            loadBudget();
+          });
+          li.append(link, delReceipt);
+        }
+        const receiptInput = document.createElement("input");
+        receiptInput.type = "file";
+        receiptInput.accept = "image/*,application/pdf";
+        receiptInput.setAttribute("aria-label", `Upload receipt for expense ${e.id}`);
+        receiptInput.addEventListener("change", async () => {
+          const file = receiptInput.files && receiptInput.files[0];
+          if (!file) return;
+          receiptStatus.textContent = "Uploading…";
+          receiptStatus.className = "muted";
+          const fd = new FormData();
+          fd.append("file", file);
+          try {
+            const res = await fetch(`/api/households/${HID}/expenses/${e.id}/receipt`, { method: "POST", body: fd });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              receiptStatus.textContent = data?.error?.message || "Receipt upload failed.";
+              receiptStatus.className = "error";
+              return;
+            }
+            receiptInput.value = "";
+            loadBudget();
+          } catch {
+            receiptStatus.textContent = "Receipt upload failed.";
+            receiptStatus.className = "error";
+          }
+        });
+        li.append(amount, meta, edit, del, receiptInput, receiptStatus);
         expenseList.append(li);
       }
     }
@@ -716,37 +1015,355 @@
         : "";
     }
 
+    // The single refresh path: one month drives the summary, expenses, limits and balances (FR-024–FR-026).
     async function loadBudget() {
       if (!HID) return;
+      budgetMonth.value = BUDGET_MONTH;
+      if (expenseDate.value.slice(0, 7) !== BUDGET_MONTH) expenseDate.value = `${BUDGET_MONTH}-01`;
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
       try {
-        const month = new Date().toISOString().slice(0, 7);
-        const [cats, expenses, summary, balances] = await Promise.all([
+        const [cats, expenses, summary, limits, balances, settlements] = await Promise.all([
           fetch(`/api/households/${HID}/categories`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/expenses`).then((r) => r.json()).catch(() => ({})),
-          fetch(`/api/households/${HID}/expenses/summary?month=${month}`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/expenses/summary?month=${BUDGET_MONTH}`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/budgets?month=${BUDGET_MONTH}`).then((r) => r.json()).catch(() => ({})),
           fetch(`/api/households/${HID}/balances`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/settlements`).then((r) => r.json()).catch(() => ({})),
         ]);
         CATEGORIES = cats.categories || [];
+        EXPENSES = expenses.expenses || [];
         renderCategoryOptions();
-        renderExpenses(expenses.expenses || []);
+        renderExpenses();
         renderSummary(summary);
+        renderLimits(BUDGET_MONTH, limits.budgets || [], limits.alerts || []);
         renderBalances(balances.balances || []);
+        renderSettlements(settlements.settlements || []);
         budgetSection.hidden = false;
         limitForm.hidden = !isOwner();
-        await loadLimits();
       } catch {
         budgetStatus.textContent = "Failed to load budget.";
         budgetStatus.className = "error";
       }
     }
 
-    async function loadLimits() {
+    async function loadInventory() {
       if (!HID) return;
-      const month = limitMonth.value || new Date().toISOString().slice(0, 7);
-      const data = await fetch(`/api/households/${HID}/budgets?month=${month}`).then((r) => r.json()).catch(() => ({}));
-      renderLimits(month, data.budgets || [], data.alerts || []);
+      inventoryStatus.textContent = "";
+      inventoryStatus.className = "muted";
+      try {
+        const [inv, shop] = await Promise.all([
+          fetch(`/api/households/${HID}/inventory`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/shopping-list`).then((r) => r.json()).catch(() => ({})),
+        ]);
+        renderInventory(inv.items || []);
+        renderShopping(shop.items || []);
+        inventorySection.hidden = false;
+      } catch {
+        inventoryStatus.textContent = "Failed to load inventory.";
+        inventoryStatus.className = "error";
+      }
+    }
+
+    async function loadCalendar() {
+      if (!HID) return;
+      calendarStatus.textContent = "";
+      calendarStatus.className = "muted";
+      try {
+        const [evRes, remRes] = await Promise.all([
+          fetch(`/api/households/${HID}/calendar`).then((r) => r.json()).catch(() => ({})),
+          fetch(`/api/households/${HID}/calendar?reminders=true`).then((r) => r.json()).catch(() => ({})),
+        ]);
+        renderCalendar(evRes.events || []);
+        renderReminders(remRes.reminders || []);
+        calendarSection.hidden = false;
+      } catch {
+        calendarStatus.textContent = "Failed to load calendar.";
+        calendarStatus.className = "error";
+      }
+    }
+
+    async function loadNotifications() {
+      if (!MYSUB) return;
+      notificationStatus.textContent = "";
+      notificationStatus.className = "muted";
+      try {
+        const [listRes, countRes] = await Promise.all([
+          fetch("/api/notifications").then((r) => r.json()).catch(() => ({})),
+          fetch("/api/notifications/unread-count").then((r) => r.json()).catch(() => ({})),
+        ]);
+        renderNotifications(listRes.notifications || []);
+        notifUnread.textContent = String(countRes.count ?? 0);
+      } catch {
+        notificationStatus.textContent = "Failed to load notifications.";
+        notificationStatus.className = "error";
+      }
+    }
+
+    function renderNotifications(items) {
+      notificationList.innerHTML = "";
+      if (!items.length) {
+        notificationList.innerHTML = "<li class='muted'>No notifications.</li>";
+        return;
+      }
+      for (const n of items) {
+        const li = document.createElement("li");
+        if (n.read) li.className = "done";
+        const title = document.createElement("span");
+        title.className = "title";
+        title.textContent = `${n.type} · ${n.payload_json || ""}`;
+        const ack = document.createElement("button");
+        ack.type = "button";
+        ack.className = "editBtn";
+        ack.textContent = n.read ? "Read" : "Mark read";
+        ack.addEventListener("click", async () => {
+          await fetch(`/api/notifications/${n.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json", Origin: window.location.origin },
+            body: JSON.stringify({ read: true }),
+          });
+          loadNotifications();
+        });
+        li.append(title, ack);
+        notificationList.append(li);
+      }
+    }
+
+    function renderCalendar(events) {
+      calendarList.innerHTML = "";
+      if (!events.length) {
+        calendarList.innerHTML = "<li class='muted'>No events.</li>";
+        return;
+      }
+      for (const ev of events) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.className = "title";
+        name.textContent = ev.title + (ev.recurrence ? ` (${ev.recurrence})` : "");
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        meta.textContent = `${new Date(ev.start_at).toLocaleString()}${ev.end_at ? ` – ${new Date(ev.end_at).toLocaleString()}` : ""}` + (ev.all_day ? " · all day" : "");
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "editBtn";
+        del.textContent = "Delete";
+        del.addEventListener("click", async () => {
+          if (!confirm(`Delete ${ev.title}?`)) return;
+          const res = await fetch(`/api/households/${HID}/calendar/${ev.id}`, { method: "DELETE" });
+          if (!res.ok) { calendarStatus.textContent = "Failed to delete event."; calendarStatus.className = "error"; return; }
+          loadCalendar();
+        });
+        if (ev.recurrence) {
+          const adv = document.createElement("button");
+          adv.type = "button";
+          adv.className = "editBtn";
+          adv.textContent = "Next";
+          adv.addEventListener("click", async () => {
+            const res = await fetch(`/api/households/${HID}/calendar/${ev.id}/advance`, { method: "POST" });
+            if (!res.ok) { calendarStatus.textContent = "Failed to advance event."; calendarStatus.className = "error"; return; }
+            loadCalendar();
+          });
+          li.append(name, meta, adv, del);
+        } else {
+          li.append(name, meta, del);
+        }
+        calendarList.append(li);
+      }
+    }
+
+    function renderReminders(reminders) {
+      reminderList.innerHTML = "";
+      if (!reminders.length) {
+        reminderList.innerHTML = "<li class='muted'>No due reminders.</li>";
+        return;
+      }
+      for (const r of reminders) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.className = "title";
+        name.textContent = r.title;
+        const ack = document.createElement("button");
+        ack.type = "button";
+        ack.className = "editBtn";
+        ack.textContent = "Acknowledge";
+        ack.addEventListener("click", async () => {
+          await fetch(`/api/households/${HID}/calendar/${r.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reminded: true }),
+          });
+          loadCalendar();
+        });
+        li.append(name, ack);
+        reminderList.append(li);
+      }
+    }
+
+    function renderInventory(items) {
+      inventoryList.innerHTML = "";
+      if (!items.length) {
+        inventoryList.innerHTML = "<li class='muted'>No inventory items.</li>";
+        return;
+      }
+      for (const it of items) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.className = "title";
+        name.textContent = `${it.name} — ${it.quantity} ${it.unit}` + (it.location ? ` (${it.location})` : "");
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        const flags = [];
+        if (it.low_stock) flags.push("low stock");
+        if (it.expiring) flags.push("expiring soon");
+        meta.textContent = [it.expiry ? `expires ${it.expiry}` : "", flags.join(", ")].filter(Boolean).join(" · ");
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "editBtn";
+        del.textContent = "Delete";
+        del.addEventListener("click", async () => {
+          if (!confirm(`Delete ${it.name}?`)) return;
+          const res = await fetch(`/api/households/${HID}/inventory/${it.id}`, { method: "DELETE" });
+          if (!res.ok) { inventoryStatus.textContent = "Failed to delete item."; inventoryStatus.className = "error"; return; }
+          loadInventory();
+        });
+        li.append(name, meta, del);
+        inventoryList.append(li);
+      }
+    }
+
+    function renderShopping(items) {
+      shoppingList.innerHTML = "";
+      if (!items.length) {
+        shoppingList.innerHTML = "<li class='muted'>Shopping list empty.</li>";
+        return;
+      }
+      for (const it of items) {
+        const li = document.createElement("li");
+        if (it.checked) li.className = "done";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = !!it.checked;
+        cb.addEventListener("change", async () => {
+          await fetch(`/api/households/${HID}/shopping-list/${it.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ checked: cb.checked }),
+          });
+          loadInventory();
+        });
+        const name = document.createElement("span");
+        name.className = "title";
+        name.textContent = it.name + (it.quantity != null ? ` — ${it.quantity} ${it.unit || ""}` : "");
+        li.append(cb, name);
+        shoppingList.append(li);
+      }
+    }
+
+    inventoryForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = { name: invName.value.trim(), quantity: Number(invQty.value), unit: invUnit.value.trim() };
+      if (invLocation.value.trim()) body.location = invLocation.value.trim();
+      if (invExpiry.value) body.expiry = invExpiry.value;
+      if (invThreshold.value !== "") body.low_stock_threshold = Number(invThreshold.value);
+      inventoryStatus.textContent = "";
+      inventoryStatus.className = "muted";
+      try {
+        const res = await fetch(`/api/households/${HID}/inventory`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          inventoryStatus.textContent = data?.error?.message || "Failed to add item.";
+          inventoryStatus.className = "error";
+          return;
+        }
+        invName.value = "";
+        invQty.value = "";
+        invUnit.value = "";
+        invLocation.value = "";
+        invExpiry.value = "";
+        invThreshold.value = "";
+        loadInventory();
+      } catch {
+        inventoryStatus.textContent = "Failed to add item.";
+        inventoryStatus.className = "error";
+      }
+    });
+
+    calendarForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = { title: calTitle.value.trim(), start_at: calStart.value };
+      if (calEnd.value) body.end_at = calEnd.value;
+      if (calAllDay.checked) body.all_day = true;
+      if (calRecurrence.value && calRecurrence.value !== "none") body.recurrence = calRecurrence.value;
+      if (calRemind.value) body.remind_at = calRemind.value;
+      calendarStatus.textContent = "";
+      calendarStatus.className = "muted";
+      try {
+        const res = await fetch(`/api/households/${HID}/calendar`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          calendarStatus.textContent = data?.error?.message || "Failed to add event.";
+          calendarStatus.className = "error";
+          return;
+        }
+        calTitle.value = "";
+        calStart.value = "";
+        calEnd.value = "";
+        calAllDay.checked = false;
+        calRecurrence.value = "none";
+        calRemind.value = "";
+        loadCalendar();
+      } catch {
+        calendarStatus.textContent = "Failed to add event.";
+        calendarStatus.className = "error";
+      }
+    });
+
+    notifReadAllBtn.addEventListener("click", async () => {
+      notificationStatus.textContent = "";
+      notificationStatus.className = "muted";
+      try {
+        await fetch("/api/notifications/read-all", { method: "POST", headers: { Origin: window.location.origin } });
+        loadNotifications();
+      } catch {
+        notificationStatus.textContent = "Failed to mark all read.";
+        notificationStatus.className = "error";
+      }
+    });
+
+    seedLowStockBtn.addEventListener("click", async () => {
+      inventoryStatus.textContent = "";
+      inventoryStatus.className = "muted";
+      try {
+        const res = await fetch(`/api/households/${HID}/shopping-list`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ from_low_stock: true }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          inventoryStatus.textContent = data?.error?.message || "Failed to seed list.";
+          inventoryStatus.className = "error";
+          return;
+        }
+        loadInventory();
+      } catch {
+        inventoryStatus.textContent = "Failed to seed list.";
+        inventoryStatus.className = "error";
+      }
+    });
+
+    function shiftMonth(delta) {
+      const [year, month] = BUDGET_MONTH.split("-").map(Number);
+      BUDGET_MONTH = new Date(Date.UTC(year, month - 1 + delta, 1)).toISOString().slice(0, 7);
+      loadBudget();
     }
 
     async function deleteLimit(id) {
@@ -757,16 +1374,91 @@
         budgetStatus.className = "error";
         return;
       }
-      loadLimits();
+      loadBudget();
     }
 
-    limitMonth.addEventListener("change", loadLimits);
+    function renderSettlements(settlements) {
+      settlementList.innerHTML = "";
+      if (!settlements.length) {
+        settlementList.innerHTML = "<li class='muted'>No payments recorded.</li>";
+        return;
+      }
+      for (const s of settlements) {
+        const li = document.createElement("li");
+        const title = document.createElement("span");
+        title.className = "title";
+        title.textContent = `${labelFor(s.from_user_id)} paid ${labelFor(s.to_user_id)} ${money(s.amount_cents)}`;
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        meta.textContent = s.date;
+        li.append(title, meta);
+        if (isOwner() || s.created_by === MYSUB) {
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "editBtn";
+          del.textContent = "Remove";
+          del.setAttribute("aria-label", `Remove payment ${s.id}`);
+          del.addEventListener("click", () => deleteSettlement(s.id));
+          li.append(del);
+        }
+        settlementList.append(li);
+      }
+    }
+
+    async function deleteSettlement(id) {
+      if (!confirm("Remove this payment?")) return;
+      const res = await fetch(`/api/households/${HID}/settlements/${id}`, { method: "DELETE" });
+      if (!res.ok) {
+        budgetStatus.textContent = "Failed to remove payment.";
+        budgetStatus.className = "error";
+        return;
+      }
+      loadBudget();
+    }
+
+    settleForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const amount_cents = Math.round(Number(settleAmount.value) * 100);
+      if (!amount_cents || amount_cents <= 0) return;
+      budgetStatus.textContent = "";
+      budgetStatus.className = "muted";
+      try {
+        const res = await fetch(`/api/households/${HID}/settlements`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            from_user_id: settleFrom.value,
+            to_user_id: settleTo.value,
+            amount_cents,
+            date: settleDate.value,
+          }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          budgetStatus.textContent = data?.error?.message || "Failed to record payment.";
+          budgetStatus.className = "error";
+          return;
+        }
+        settleAmount.value = "";
+        loadBudget();
+      } catch {
+        budgetStatus.textContent = "Failed to record payment.";
+        budgetStatus.className = "error";
+      }
+    });
+
+    budgetMonth.addEventListener("change", () => {
+      BUDGET_MONTH = budgetMonth.value || BUDGET_MONTH;
+      loadBudget();
+    });
+    monthPrev.addEventListener("click", () => shiftMonth(-1));
+    monthNext.addEventListener("click", () => shiftMonth(1));
 
     limitForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const limit_cents = Math.round(Number(limitAmount.value) * 100);
       if (!limit_cents || limit_cents <= 0) return;
-      const month = limitMonth.value || new Date().toISOString().slice(0, 7);
+      const month = BUDGET_MONTH;
       const category_id = Number(limitCategory.value);
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
@@ -786,7 +1478,7 @@
           return;
         }
         limitAmount.value = "";
-        loadLimits();
+        loadBudget();
       } catch {
         budgetStatus.textContent = "Failed to save limit.";
         budgetStatus.className = "error";
@@ -819,6 +1511,8 @@
             date: expenseDate.value,
             category_id: Number(expenseCategory.value),
             payer_id: expensePayer.value || undefined,
+            recurrence: expenseRecurrence.value && expenseRecurrence.value !== "none" ? expenseRecurrence.value : undefined,
+            remind_at: expenseRemind.value || undefined,
           }),
         });
         if (!res.ok) {
@@ -828,6 +1522,8 @@
           return;
         }
         expenseAmount.value = "";
+        expenseRecurrence.value = "none";
+        expenseRemind.value = "";
         loadBudget();
       } catch {
         budgetStatus.textContent = "Failed to add expense.";
@@ -868,6 +1564,8 @@
       await loadMembers();
       load();
       loadBudget();
+      loadInventory();
+      loadCalendar();
     });
 
     for (const select of [filterAssignee, filterStatus, filterPriority, filterDue]) {
