@@ -183,6 +183,7 @@ CREATE TABLE IF NOT EXISTS receipts (
 );
 -- Indexes for V2 query performance (NFR-003): every list/filter path scopes by household_id.
 CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id);
+CREATE INDEX IF NOT EXISTS idx_invitations_household ON invitations(household_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_household ON tasks(household_id);
 CREATE INDEX IF NOT EXISTS idx_audit_household_created ON audit_log(household_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_categories_household ON categories(household_id);

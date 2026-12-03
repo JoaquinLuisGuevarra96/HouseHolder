@@ -1304,10 +1304,25 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
           await db.prepare(q.sql).bind(...(q.params || [])).run();
         }
       }
-      // Best-effort notifications stay individual (try/catch semantics).
+      // Best-effort notifications: batch the per-member inserts into one round trip.
+      const notifStmts: { sql: string; params?: any[] }[] = [];
       for (const split of draft.splits) {
         if (split.user_id !== user.sub) {
-          await createNotification(db, split.user_id, hid, "expense.split", { expense_id: id, amount_cents: draft.amount_cents });
+          notifStmts.push({
+            sql: "INSERT INTO notifications (user_id, household_id, type, payload_json) VALUES (?, ?, ?, ?)",
+            params: [split.user_id, hid, "expense.split", JSON.stringify({ expense_id: id, amount_cents: draft.amount_cents })],
+          });
+        }
+      }
+      if (notifStmts.length) {
+        try {
+          if (typeof db.batch === "function") {
+            await db.batch(notifStmts);
+          } else {
+            for (const q of notifStmts) await db.prepare(q.sql).bind(...(q.params || [])).run();
+          }
+        } catch {
+          // Notifications are best-effort; never fail the primary operation.
         }
       }
       return json({ expense: { ...row, splits: draft.splits } }, 201, PRIVATE);
