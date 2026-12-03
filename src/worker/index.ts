@@ -5,6 +5,7 @@ import { ensureSchema } from "../core/db";
 interface Env {
   DB: any;
   ASSETS: any;
+  FILES?: any;
   FREEBUFF_CLIENT_ID: string;
   APP_ORIGIN: string;
   FREEBUFF_ISSUER?: string;
@@ -31,12 +32,38 @@ export default {
       if (!url.pathname.startsWith("/api/")) {
         return env.ASSETS.fetch(req);
       }
+      const db = {
+        prepare: (sql: string) => env.DB.prepare(sql),
+        async batch(queries: { sql: string; params?: any[] }[]) {
+          const stmts = queries.map((q) => {
+            const stmt = env.DB.prepare(q.sql);
+            return q.params && q.params.length ? stmt.bind(...q.params) : stmt;
+          });
+          return env.DB.batch(stmts);
+        },
+      };
       return coreHandle(req, {
-        db: env.DB,
+        db,
         auth,
         origin,
         resendApiKey: env.RESEND_API_KEY,
         resendFrom: env.RESEND_FROM,
+        files: env.FILES
+          ? {
+              async put(key, data, contentType) {
+                await env.FILES.put(key, data, { httpMetadata: { contentType } });
+              },
+              async get(key) {
+                const obj = await env.FILES.get(key);
+                if (!obj) return null;
+                const buf = await obj.arrayBuffer();
+                return { body: new Uint8Array(buf), contentType: obj.httpMetadata?.contentType || "application/octet-stream" };
+              },
+              async delete(key) {
+                await env.FILES.delete(key);
+              },
+            }
+          : undefined,
       });
     });
     return wrapped(request);

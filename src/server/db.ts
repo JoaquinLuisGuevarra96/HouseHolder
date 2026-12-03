@@ -39,6 +39,15 @@ export function createBunDb(path: string): { db: Database; wrappedDb: Db } {
     prepare(sql: string) {
       return wrapStatement(db.prepare(sql));
     },
+    async batch(queries) {
+      const out: { results: any[] }[] = [];
+      for (const q of queries) {
+        const stmt = db.prepare(q.sql);
+        const params = q.params || [];
+        out.push({ results: stmt.all(...params) });
+      }
+      return out;
+    },
   };
   return { db, wrappedDb };
 }

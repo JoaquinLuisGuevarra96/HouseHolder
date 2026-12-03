@@ -2,6 +2,8 @@ import { makeAuth } from "../core/auth";
 import { handle as coreHandle } from "../core/handler";
 
 import { db, wrappedDb } from "./db";
+import { createFileStorage } from "./storage";
+import { resolve } from "node:path";
 
 const origin = process.env.APP_ORIGIN ?? "http://127.0.0.1:3000";
 const auth = makeAuth(process.env.FREEBUFF_CLIENT_ID ?? "", origin, process.env.FREEBUFF_ISSUER);
@@ -29,6 +31,7 @@ export async function handle(req: Request): Promise<Response> {
     origin,
     resendApiKey: process.env.RESEND_API_KEY,
     resendFrom: process.env.RESEND_FROM,
+    files: createFileStorage(resolve(process.cwd(), "data", "receipts")),
   });
 }
 

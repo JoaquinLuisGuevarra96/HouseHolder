@@ -15,3 +15,7 @@ database_id = "00000000-0000-0000-0000-000000000000"
 FREEBUFF_CLIENT_ID = ""
 APP_ORIGIN = "http://127.0.0.1:8787"
 FREEBUFF_ISSUER = "https://freebuff.com/oidc"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "householder-files"
