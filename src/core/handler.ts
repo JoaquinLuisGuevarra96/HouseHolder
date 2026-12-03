@@ -1289,7 +1289,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         sql: "INSERT INTO audit_log (household_id, actor_id, action, target) VALUES (?, ?, ?, ?)",
         params: [hid, user.sub, "expense.create", String(id)],
       });
-      if (batchStmts.length && typeof db.batch === "function") {
+      if (typeof db.batch === "function") {
         await db.batch(batchStmts);
       } else {
         for (const q of batchStmts) {
