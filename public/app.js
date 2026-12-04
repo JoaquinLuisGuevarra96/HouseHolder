@@ -532,17 +532,20 @@
       if (!err) {
         err = document.createElement("span");
         err.className = "field-error";
+        err.id = `${input.id}-error`;
         err.dataset.for = input.id;
         err.setAttribute("role", "alert");
         err.setAttribute("aria-live", "assertive");
         if (input.parentElement) input.parentElement.insertBefore(err, input.nextSibling);
       }
       err.textContent = message;
+      input.setAttribute("aria-describedby", err.id);
     }
     function clearFieldError(input) {
       input.removeAttribute("aria-invalid");
       const err = input.parentElement && input.parentElement.querySelector(`.field-error[data-for="${input.id}"]`);
       if (err) err.textContent = "";
+      if (input.getAttribute("aria-describedby") === `${input.id}-error`) input.removeAttribute("aria-describedby");
     }
     function isRequiredValid(input) {
       if (input.hasAttribute("required") && !String(input.value || "").trim()) return false;
@@ -1355,11 +1358,16 @@
     }
 
     settleAmount.addEventListener("input", () => clearFieldError(settleAmount));
+    settleAmount.addEventListener("blur", () => { if (!settleAmount.value || Number(settleAmount.value) <= 0) setFieldError(settleAmount, "Enter a positive amount."); });
+    settleDate.addEventListener("input", () => clearFieldError(settleDate));
+    settleDate.addEventListener("blur", () => { if (!settleDate.value) setFieldError(settleDate, "Payment date is required."); });
     settleForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const amount_cents = Math.round(Number(settleAmount.value) * 100);
       if (!amount_cents || amount_cents <= 0) { setFieldError(settleAmount, "Enter a positive amount."); settleAmount.focus(); return; }
+      if (!settleDate.value) { setFieldError(settleDate, "Payment date is required."); settleDate.focus(); return; }
       clearFieldError(settleAmount);
+      clearFieldError(settleDate);
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
       const btn = settleForm.querySelector('button[type="submit"]');
@@ -1383,6 +1391,7 @@
           }
           settleAmount.value = "";
           clearFieldError(settleAmount);
+          clearFieldError(settleDate);
           loadBudget();
         } catch {
           budgetStatus.textContent = "Failed to record payment.";
@@ -1447,11 +1456,15 @@
 
     expenseAmount.addEventListener("input", () => clearFieldError(expenseAmount));
     expenseAmount.addEventListener("blur", () => { if (!isRequiredValid(expenseAmount)) setFieldError(expenseAmount, "Enter a positive amount."); });
+    expenseDate.addEventListener("input", () => clearFieldError(expenseDate));
+    expenseDate.addEventListener("blur", () => { if (!expenseDate.value) setFieldError(expenseDate, "Date is required."); });
     expenseForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const amount_cents = Math.round(Number(expenseAmount.value) * 100);
       if (!amount_cents || amount_cents <= 0) { setFieldError(expenseAmount, "Enter a positive amount."); expenseAmount.focus(); return; }
+      if (!expenseDate.value) { setFieldError(expenseDate, "Date is required."); expenseDate.focus(); return; }
       clearFieldError(expenseAmount);
+      clearFieldError(expenseDate);
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
       const btn = expenseForm.querySelector('button[type="submit"]');
@@ -1479,6 +1492,7 @@
           expenseRecurrence.value = "none";
           expenseRemind.value = "";
           clearFieldError(expenseAmount);
+          clearFieldError(expenseDate);
           loadBudget();
         } catch {
           budgetStatus.textContent = "Failed to add expense.";
@@ -1602,8 +1616,16 @@
       download(`tasks-${HID}.csv`, text, "text/csv");
     });
 
+    inviteEmail.addEventListener("input", () => clearFieldError(inviteEmail));
+    inviteEmail.addEventListener("blur", () => {
+      const v = inviteEmail.value.trim();
+      if (v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) setFieldError(inviteEmail, "Enter a valid email address.");
+    });
     inviteForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      const emailVal = inviteEmail.value.trim();
+      if (emailVal && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal)) { setFieldError(inviteEmail, "Enter a valid email address."); inviteEmail.focus(); return; }
+      clearFieldError(inviteEmail);
       inviteResult.textContent = "";
       const btn = inviteForm.querySelector('button[type="submit"]');
       await withLoading(btn, "Inviting…", async () => {
@@ -1627,6 +1649,7 @@
           inviteResult.textContent = `Invite created. Share: ${link}`;
           inviteResult.className = "muted";
           inviteEmail.value = "";
+          clearFieldError(inviteEmail);
         } catch {
           inviteResult.textContent = "Failed to invite.";
           inviteResult.className = "error";
