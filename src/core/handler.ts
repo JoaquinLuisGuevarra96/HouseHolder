@@ -49,7 +49,15 @@ function shiftValue(value: string, recurrence: string): string | null {
   const d = new Date(dateOnly || hasExplicitZone(v) ? v : `${v.replace(" ", "T")}Z`);
   if (recurrence === "daily") d.setUTCDate(d.getUTCDate() + 1);
   else if (recurrence === "weekly") d.setUTCDate(d.getUTCDate() + 7);
-  else if (recurrence === "monthly") d.setUTCMonth(d.getUTCMonth() + 1);
+  else if (recurrence === "monthly") {
+    // Clamp to the last day of the target month so Jan 31 advances to
+    // Feb 28/29 instead of rolling over into March.
+    const originalDay = d.getUTCDate();
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + 1);
+    const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    d.setUTCDate(Math.min(originalDay, lastDay));
+  }
   else return null;
   if (dateOnly) return d.toISOString().slice(0, 10);
   return hasExplicitZone(v) ? d.toISOString() : d.toISOString().slice(0, 19).replace("T", " ");
@@ -2012,20 +2020,53 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     }
 
     if (method === "GET" && !eventId) {
-      const from = url.searchParams.get("from");
-      const to = url.searchParams.get("to");
-      const where = ["household_id = ?"];
-      const params: any[] = [hid];
-      if (from) { where.push("start_at >= ?"); params.push(from); }
-      if (to) { where.push("start_at <= ?"); params.push(to); }
+      const fromRaw = url.searchParams.get("from");
+      const toRaw = url.searchParams.get("to");
+      const timezone = await householdTimezone(db, hid);
+      if (fromRaw !== null && !isValidDateOrDateTime(fromRaw)) return validation("from must be a valid date or date-time");
+      if (toRaw !== null && !isValidDateOrDateTime(toRaw)) return validation("to must be a valid date or date-time");
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
-      const timezone = await householdTimezone(db, hid);
+      const lowerMs = fromRaw !== null ? wallClockToUtcMs(String(fromRaw).trim(), timezone) : null;
+      if (fromRaw !== null && lowerMs === null) return validation("from must be a valid date or date-time");
+      let upperExclusiveMs: number | null = null;
+      if (toRaw !== null) {
+        const v = String(toRaw).trim();
+        if (isIsoDate(v)) {
+          const d = new Date(Date.parse(`${v}T00:00:00Z`));
+          d.setUTCDate(d.getUTCDate() + 1);
+          const next = d.toISOString().slice(0, 10);
+          const ms = wallClockToUtcMs(next, timezone);
+          if (ms === null) return validation("to must be a valid date or date-time");
+          upperExclusiveMs = ms;
+        } else {
+          const ms = wallClockToUtcMs(v, timezone);
+          if (ms === null) return validation("to must be a valid date or date-time");
+          upperExclusiveMs = ms + 1;
+        }
+      }
       const res = await db
-        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE ${where.join(" AND ")} ORDER BY start_at, id LIMIT ? OFFSET ?`)
-        .bind(...params, limit, offset)
+        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE household_id = ? ORDER BY id`)
+        .bind(hid)
         .all();
-      return json({ events: ((res.results || []) as any[]).map((r) => enrichCalendar(r, timezone)) }, 200, PRIVATE);
+      let rows = ((res.results || []) as any[]).slice();
+      if (lowerMs !== null || upperExclusiveMs !== null) {
+        rows = rows.filter((r) => {
+          const ms = wallClockToUtcMs(String(r.start_at), timezone);
+          if (ms === null) return false;
+          if (lowerMs !== null && ms < lowerMs) return false;
+          if (upperExclusiveMs !== null && ms >= upperExclusiveMs) return false;
+          return true;
+        });
+      }
+      rows.sort((a, b) => {
+        const am = wallClockToUtcMs(String(a.start_at), timezone);
+        const bm = wallClockToUtcMs(String(b.start_at), timezone);
+        if (am !== bm) return (am ?? 0) - (bm ?? 0);
+        return Number(a.id) - Number(b.id);
+      });
+      const page = rows.slice(offset, offset + limit).map((r) => enrichCalendar(r, timezone));
+      return json({ events: page }, 200, PRIVATE);
     }
 
     if (method === "POST" && !eventId) {
