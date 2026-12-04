@@ -50,7 +50,7 @@
 
   <section id="settingsSection" class="card section" hidden>
     <h2>Household settings</h2>
-    <form id="settingsForm">
+    <form id="settingsForm" novalidate>
       <input id="settingsName" type="text" placeholder="Name" aria-label="Household name" required />
       <input id="settingsCurrency" type="text" placeholder="Currency (USD)" aria-label="Currency" style="width:7rem;" />
       <input id="settingsTz" type="text" placeholder="Timezone (e.g. UTC)" aria-label="Timezone" style="width:11rem;" />
@@ -67,7 +67,7 @@
       <thead><tr><th scope="col" align="left">Member</th><th scope="col" align="left">Role</th><th scope="col" aria-label="Actions"></th></tr></thead>
       <tbody id="membersBody"></tbody>
     </table>
-    <form id="inviteForm">
+    <form id="inviteForm" novalidate>
       <input id="inviteEmail" type="email" placeholder="Invite email (optional)" aria-label="Invite email" />
       <select id="inviteRole" aria-label="Invite role">
         <option value="member">Member</option>
@@ -81,7 +81,7 @@
 
   <section id="tasksSection" class="card section" tabindex="-1">
     <h2>Tasks</h2>
-    <form id="addForm" hidden>
+    <form id="addForm" hidden novalidate>
     <input id="title" type="text" placeholder="New task title" aria-label="Task title" required />
     <select id="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
     <input id="due" type="datetime-local" title="Due date" aria-label="Due date" />
@@ -138,7 +138,7 @@
     <p id="budgetAlerts" class="error" role="alert" aria-live="assertive" hidden></p>
     <h2>Due bill reminders</h2>
     <ul id="billReminderList"></ul>
-    <form id="expenseForm">
+    <form id="expenseForm" novalidate>
       <input id="expenseAmount" type="number" min="0.01" step="0.01" placeholder="Amount" aria-label="Amount" required style="width:8rem;" />
       <select id="expenseCategory" aria-label="Category"></select>
       <input id="expenseDate" type="date" required aria-label="Date" />
@@ -152,7 +152,7 @@
       <input id="expenseRemind" type="datetime-local" aria-label="Remind at" />
       <button type="submit">Add expense</button>
     </form>
-    <form id="limitForm">
+    <form id="limitForm" novalidate>
       <select id="limitCategory" aria-label="Budget category"></select>
       <input id="limitAmount" type="number" min="0.01" step="0.01" placeholder="Limit" aria-label="Limit amount" required style="width:8rem;" />
       <button type="submit">Set limit</button>
@@ -162,7 +162,7 @@
     <h2>Balances</h2>
     <ul id="balanceList"></ul>
     <h2>Settle up</h2>
-    <form id="settleForm">
+    <form id="settleForm" novalidate>
       <select id="settleFrom" aria-label="Paid by"></select>
       <span class="muted">pays</span>
       <select id="settleTo" aria-label="Paid to"></select>
@@ -177,7 +177,7 @@
   <section id="inventorySection" class="card section" hidden>
     <h2>Inventory &amp; shopping</h2>
     <ul id="inventoryList"></ul>
-    <form id="inventoryForm">
+    <form id="inventoryForm" novalidate>
       <input id="invName" type="text" placeholder="Item name" aria-label="Item name" required />
       <input id="invQty" type="number" min="0" step="0.01" placeholder="Qty" aria-label="Quantity" required style="width:6rem;" />
       <input id="invUnit" type="text" placeholder="Unit" aria-label="Unit" required style="width:6rem;" />
@@ -195,7 +195,7 @@
   <section id="calendarSection" class="card section" hidden>
     <h2>Calendar &amp; reminders</h2>
     <ul id="calendarList"></ul>
-    <form id="calendarForm">
+    <form id="calendarForm" novalidate>
       <input id="calTitle" type="text" placeholder="Event title" aria-label="Event title" required />
       <input id="calStart" type="datetime-local" required aria-label="Start" />
       <input id="calEnd" type="datetime-local" aria-label="End" />
