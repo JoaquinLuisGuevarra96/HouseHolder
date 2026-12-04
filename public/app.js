@@ -526,6 +526,38 @@
       list.append(li);
     }
 
+    function setFieldError(input, message) {
+      input.setAttribute("aria-invalid", "true");
+      let err = input.parentElement && input.parentElement.querySelector(`.field-error[data-for="${input.id}"]`);
+      if (!err) {
+        err = document.createElement("span");
+        err.className = "field-error";
+        err.dataset.for = input.id;
+        err.setAttribute("role", "alert");
+        err.setAttribute("aria-live", "assertive");
+        if (input.parentElement) input.parentElement.insertBefore(err, input.nextSibling);
+      }
+      err.textContent = message;
+    }
+    function clearFieldError(input) {
+      input.removeAttribute("aria-invalid");
+      const err = input.parentElement && input.parentElement.querySelector(`.field-error[data-for="${input.id}"]`);
+      if (err) err.textContent = "";
+    }
+    function isRequiredValid(input) {
+      if (input.hasAttribute("required") && !String(input.value || "").trim()) return false;
+      if (input.type === "number" && input.min !== "" && input.value !== "" && Number(input.value) < Number(input.min)) return false;
+      return true;
+    }
+    async function withLoading(btn, loadingLabel, fn) {
+      if (!btn) return fn();
+      const prevText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = loadingLabel;
+      try { await fn(); }
+      finally { btn.disabled = false; btn.textContent = prevText; }
+    }
+
     function render(tasks) {
       list.replaceChildren();
       if (!tasks.length) {
@@ -1134,71 +1166,93 @@
       }
     }
 
+    invName.addEventListener("input", () => clearFieldError(invName));
+    invQty.addEventListener("input", () => clearFieldError(invQty));
+    invUnit.addEventListener("input", () => clearFieldError(invUnit));
     inventoryForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const body = { name: invName.value.trim(), quantity: Number(invQty.value), unit: invUnit.value.trim() };
+      const name = invName.value.trim();
+      if (!name) { setFieldError(invName, "Name is required."); invName.focus(); return; }
+      if (!invQty.value) { setFieldError(invQty, "Quantity is required."); invQty.focus(); return; }
+      if (!invUnit.value.trim()) { setFieldError(invUnit, "Unit is required."); invUnit.focus(); return; }
+      clearFieldError(invName); clearFieldError(invQty); clearFieldError(invUnit);
+      const body = { name, quantity: Number(invQty.value), unit: invUnit.value.trim() };
       if (invLocation.value.trim()) body.location = invLocation.value.trim();
       if (invExpiry.value) body.expiry = invExpiry.value;
       if (invThreshold.value !== "") body.low_stock_threshold = Number(invThreshold.value);
       inventoryStatus.textContent = "";
       inventoryStatus.className = "muted";
-      try {
-        const res = await fetch(`/api/households/${HID}/inventory`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          inventoryStatus.textContent = data?.error?.message || "Failed to add item.";
+      const btn = inventoryForm.querySelector('button[type="submit"]');
+      await withLoading(btn, "Saving…", async () => {
+        try {
+          const res = await fetch(`/api/households/${HID}/inventory`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            inventoryStatus.textContent = data?.error?.message || "Failed to add item.";
+            inventoryStatus.className = "error";
+            return;
+          }
+          invName.value = "";
+          invQty.value = "";
+          invUnit.value = "";
+          invLocation.value = "";
+          invExpiry.value = "";
+          invThreshold.value = "";
+          clearFieldError(invName); clearFieldError(invQty); clearFieldError(invUnit);
+          loadInventory();
+        } catch {
+          inventoryStatus.textContent = "Failed to add item.";
           inventoryStatus.className = "error";
-          return;
         }
-        invName.value = "";
-        invQty.value = "";
-        invUnit.value = "";
-        invLocation.value = "";
-        invExpiry.value = "";
-        invThreshold.value = "";
-        loadInventory();
-      } catch {
-        inventoryStatus.textContent = "Failed to add item.";
-        inventoryStatus.className = "error";
-      }
+      });
     });
 
+    calTitle.addEventListener("input", () => clearFieldError(calTitle));
+    calStart.addEventListener("input", () => clearFieldError(calStart));
     calendarForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const body = { title: calTitle.value.trim(), start_at: calStart.value };
+      const title = calTitle.value.trim();
+      if (!title) { setFieldError(calTitle, "Title is required."); calTitle.focus(); return; }
+      if (!calStart.value) { setFieldError(calStart, "Start date is required."); calStart.focus(); return; }
+      clearFieldError(calTitle); clearFieldError(calStart);
+      const body = { title, start_at: calStart.value };
       if (calEnd.value) body.end_at = calEnd.value;
       if (calAllDay.checked) body.all_day = true;
       if (calRecurrence.value && calRecurrence.value !== "none") body.recurrence = calRecurrence.value;
       if (calRemind.value) body.remind_at = calRemind.value;
       calendarStatus.textContent = "";
       calendarStatus.className = "muted";
-      try {
-        const res = await fetch(`/api/households/${HID}/calendar`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          calendarStatus.textContent = data?.error?.message || "Failed to add event.";
+      const btn = calendarForm.querySelector('button[type="submit"]');
+      await withLoading(btn, "Saving…", async () => {
+        try {
+          const res = await fetch(`/api/households/${HID}/calendar`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            calendarStatus.textContent = data?.error?.message || "Failed to add event.";
+            calendarStatus.className = "error";
+            return;
+          }
+          calTitle.value = "";
+          calStart.value = "";
+          calEnd.value = "";
+          calAllDay.checked = false;
+          calRecurrence.value = "none";
+          calRemind.value = "";
+          clearFieldError(calTitle); clearFieldError(calStart);
+          loadCalendar();
+        } catch {
+          calendarStatus.textContent = "Failed to add event.";
           calendarStatus.className = "error";
-          return;
         }
-        calTitle.value = "";
-        calStart.value = "";
-        calEnd.value = "";
-        calAllDay.checked = false;
-        calRecurrence.value = "none";
-        calRemind.value = "";
-        loadCalendar();
-      } catch {
-        calendarStatus.textContent = "Failed to add event.";
-        calendarStatus.className = "error";
-      }
+      });
     });
 
     // In-app notifications have no push channel in V2, so the badge refreshes when
@@ -1300,35 +1354,41 @@
       loadBudget();
     }
 
+    settleAmount.addEventListener("input", () => clearFieldError(settleAmount));
     settleForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const amount_cents = Math.round(Number(settleAmount.value) * 100);
-      if (!amount_cents || amount_cents <= 0) return;
+      if (!amount_cents || amount_cents <= 0) { setFieldError(settleAmount, "Enter a positive amount."); settleAmount.focus(); return; }
+      clearFieldError(settleAmount);
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
-      try {
-        const res = await fetch(`/api/households/${HID}/settlements`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            from_user_id: settleFrom.value,
-            to_user_id: settleTo.value,
-            amount_cents,
-            date: settleDate.value,
-          }),
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          budgetStatus.textContent = data?.error?.message || "Failed to record payment.";
+      const btn = settleForm.querySelector('button[type="submit"]');
+      await withLoading(btn, "Saving…", async () => {
+        try {
+          const res = await fetch(`/api/households/${HID}/settlements`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              from_user_id: settleFrom.value,
+              to_user_id: settleTo.value,
+              amount_cents,
+              date: settleDate.value,
+            }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            budgetStatus.textContent = data?.error?.message || "Failed to record payment.";
+            budgetStatus.className = "error";
+            return;
+          }
+          settleAmount.value = "";
+          clearFieldError(settleAmount);
+          loadBudget();
+        } catch {
+          budgetStatus.textContent = "Failed to record payment.";
           budgetStatus.className = "error";
-          return;
         }
-        settleAmount.value = "";
-        loadBudget();
-      } catch {
-        budgetStatus.textContent = "Failed to record payment.";
-        budgetStatus.className = "error";
-      }
+      });
     });
 
     budgetMonth.addEventListener("change", () => {
@@ -1341,12 +1401,15 @@
     limitForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const limit_cents = Math.round(Number(limitAmount.value) * 100);
-      if (!limit_cents || limit_cents <= 0) return;
+      if (!limit_cents || limit_cents <= 0) { setFieldError(limitAmount, "Enter a positive amount."); limitAmount.focus(); return; }
+      clearFieldError(limitAmount);
       const month = BUDGET_MONTH;
       const category_id = Number(limitCategory.value);
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
-      try {
+      const btn = limitForm.querySelector('button[type="submit"]');
+      await withLoading(btn, "Saving…", async () => {
+        try {
         // Read the month's limits fresh so an existing one is updated rather than POSTed over (409).
         const current = await fetch(`/api/households/${HID}/budgets?month=${month}`).then((r) => r.json()).catch(() => ({}));
         const existing = (current.budgets || []).find((l) => l.category_id === category_id);
@@ -1362,11 +1425,13 @@
           return;
         }
         limitAmount.value = "";
+        clearFieldError(limitAmount);
         loadBudget();
       } catch {
         budgetStatus.textContent = "Failed to save limit.";
         budgetStatus.className = "error";
       }
+      });
     });
 
     async function deleteExpense(id) {
@@ -1380,39 +1445,46 @@
       loadBudget();
     }
 
+    expenseAmount.addEventListener("input", () => clearFieldError(expenseAmount));
+    expenseAmount.addEventListener("blur", () => { if (!isRequiredValid(expenseAmount)) setFieldError(expenseAmount, "Enter a positive amount."); });
     expenseForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const amount_cents = Math.round(Number(expenseAmount.value) * 100);
-      if (!amount_cents || amount_cents <= 0) return;
+      if (!amount_cents || amount_cents <= 0) { setFieldError(expenseAmount, "Enter a positive amount."); expenseAmount.focus(); return; }
+      clearFieldError(expenseAmount);
       budgetStatus.textContent = "";
       budgetStatus.className = "muted";
-      try {
-        const res = await fetch(`/api/households/${HID}/expenses`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            amount_cents,
-            date: expenseDate.value,
-            category_id: Number(expenseCategory.value),
-            payer_id: expensePayer.value || undefined,
-            recurrence: expenseRecurrence.value && expenseRecurrence.value !== "none" ? expenseRecurrence.value : undefined,
-            remind_at: expenseRemind.value || undefined,
-          }),
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          budgetStatus.textContent = data?.error?.message || "Failed to add expense.";
+      const btn = expenseForm.querySelector('button[type="submit"]');
+      await withLoading(btn, "Saving…", async () => {
+        try {
+          const res = await fetch(`/api/households/${HID}/expenses`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              amount_cents,
+              date: expenseDate.value,
+              category_id: Number(expenseCategory.value),
+              payer_id: expensePayer.value || undefined,
+              recurrence: expenseRecurrence.value && expenseRecurrence.value !== "none" ? expenseRecurrence.value : undefined,
+              remind_at: expenseRemind.value || undefined,
+            }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            budgetStatus.textContent = data?.error?.message || "Failed to add expense.";
+            budgetStatus.className = "error";
+            return;
+          }
+          expenseAmount.value = "";
+          expenseRecurrence.value = "none";
+          expenseRemind.value = "";
+          clearFieldError(expenseAmount);
+          loadBudget();
+        } catch {
+          budgetStatus.textContent = "Failed to add expense.";
           budgetStatus.className = "error";
-          return;
         }
-        expenseAmount.value = "";
-        expenseRecurrence.value = "none";
-        expenseRemind.value = "";
-        loadBudget();
-      } catch {
-        budgetStatus.textContent = "Failed to add expense.";
-        budgetStatus.className = "error";
-      }
+      });
     });
 
     async function toggle(id, completed) {
@@ -1424,21 +1496,33 @@
       load();
     }
 
+    titleInput.addEventListener("input", () => clearFieldError(titleInput));
+    titleInput.addEventListener("blur", () => { if (!isRequiredValid(titleInput)) setFieldError(titleInput, "Title is required."); });
     addForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const title = titleInput.value.trim();
-      if (!title) return;
+      if (!title) { setFieldError(titleInput, "Title is required."); titleInput.focus(); return; }
+      clearFieldError(titleInput);
+      const btn = addForm.querySelector('button[type="submit"]');
       const body = { title, priority: prioritySelect.value, recurrence: recurrenceSelect.value };
       if (assigneeSelect.value) body.assignee_id = assigneeSelect.value;
       if (dueInput.value) body.due_at = dueInput.value;
-      await fetch(`/api/households/${HID}/tasks`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+      await withLoading(btn, "Saving…", async () => {
+        try {
+          await fetch(`/api/households/${HID}/tasks`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          titleInput.value = "";
+          dueInput.value = "";
+          clearFieldError(titleInput);
+          load();
+        } catch {
+          status.textContent = "Failed to add task.";
+          status.className = "error";
+        }
       });
-      titleInput.value = "";
-      dueInput.value = "";
-      load();
     });
 
     householdSelect.addEventListener("change", async () => {
@@ -1458,35 +1542,42 @@
 
     newHouseholdBtn.addEventListener("click", createHousehold);
 
+    settingsName.addEventListener("input", () => clearFieldError(settingsName));
+    settingsName.addEventListener("blur", () => { if (!isRequiredValid(settingsName)) setFieldError(settingsName, "Name is required."); });
     settingsForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (!settingsName.value.trim()) { setFieldError(settingsName, "Name is required."); settingsName.focus(); return; }
+      clearFieldError(settingsName);
       status.textContent = "";
-      try {
-        const res = await fetch(`/api/households/${encodeURIComponent(HID)}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            name: settingsName.value.trim(),
-            currency: settingsCurrency.value.trim(),
-            timezone: settingsTz.value,
-            week_start: settingsWeekStart.value,
-          }),
-        });
-        if (!res.ok) {
+      const btn = settingsForm.querySelector('button[type="submit"]');
+      await withLoading(btn, "Saving…", async () => {
+        try {
+          const res = await fetch(`/api/households/${encodeURIComponent(HID)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              name: settingsName.value.trim(),
+              currency: settingsCurrency.value.trim(),
+              timezone: settingsTz.value,
+              week_start: settingsWeekStart.value,
+            }),
+          });
+          if (!res.ok) {
+            status.textContent = "Failed to save settings.";
+            status.className = "error";
+            return;
+          }
+          const data = await res.json();
+          const idx = HOUSEHOLDS.findIndex((h) => h.id === HID);
+          if (idx >= 0) HOUSEHOLDS[idx] = { ...HOUSEHOLDS[idx], ...data.household };
+          populateHouseholds();
+          status.textContent = "Settings saved.";
+          status.className = "muted";
+        } catch {
           status.textContent = "Failed to save settings.";
           status.className = "error";
-          return;
         }
-        const data = await res.json();
-        const idx = HOUSEHOLDS.findIndex((h) => h.id === HID);
-        if (idx >= 0) HOUSEHOLDS[idx] = { ...HOUSEHOLDS[idx], ...data.household };
-        populateHouseholds();
-        status.textContent = "Settings saved.";
-        status.className = "muted";
-      } catch {
-        status.textContent = "Failed to save settings.";
-        status.className = "error";
-      }
+      });
     });
 
     function download(name, content, type) {
@@ -1514,30 +1605,33 @@
     inviteForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       inviteResult.textContent = "";
-      try {
-        const res = await fetch(`/api/households/${HID}/invites`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: inviteEmail.value.trim() || undefined,
-            role: inviteRole.value,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          inviteResult.textContent = data?.error?.message || "Failed to invite.";
+      const btn = inviteForm.querySelector('button[type="submit"]');
+      await withLoading(btn, "Inviting…", async () => {
+        try {
+          const res = await fetch(`/api/households/${HID}/invites`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              email: inviteEmail.value.trim() || undefined,
+              role: inviteRole.value,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            inviteResult.textContent = data?.error?.message || "Failed to invite.";
+            inviteResult.className = "error";
+            return;
+          }
+          const token = data.invite.id;
+          const link = `${location.origin}/?invite=${encodeURIComponent(token)}`;
+          inviteResult.textContent = `Invite created. Share: ${link}`;
+          inviteResult.className = "muted";
+          inviteEmail.value = "";
+        } catch {
+          inviteResult.textContent = "Failed to invite.";
           inviteResult.className = "error";
-          return;
         }
-        const token = data.invite.id;
-        const link = `${location.origin}/?invite=${encodeURIComponent(token)}`;
-        inviteResult.textContent = `Invite created. Share: ${link}`;
-        inviteResult.className = "muted";
-        inviteEmail.value = "";
-      } catch {
-        inviteResult.textContent = "Failed to invite.";
-        inviteResult.className = "error";
-      }
+      });
     });
 
     async function acceptInviteFromUrl() {
