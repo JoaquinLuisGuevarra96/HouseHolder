@@ -52,11 +52,12 @@ function shiftValue(value: string, recurrence: string): string | null {
   else if (recurrence === "monthly") {
     // Clamp to the last day of the target month so Jan 31 advances to
     // Feb 28/29 instead of rolling over into March.
-    const originalDay = d.getUTCDate();
-    d.setUTCDate(1);
-    d.setUTCMonth(d.getUTCMonth() + 1);
-    const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
-    d.setUTCDate(Math.min(originalDay, lastDay));
+        const day = d.getUTCDate();
+    const nextMonthIndex = d.getUTCMonth() + 1;
+    const year = d.getUTCFullYear() + Math.floor(nextMonthIndex / 12);
+    const month = nextMonthIndex % 12;
+    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    d.setTime(Date.UTC(year, month, Math.min(day, lastDay), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()));
   }
   else return null;
   if (dateOnly) return d.toISOString().slice(0, 10);
@@ -2023,8 +2024,6 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const fromRaw = url.searchParams.get("from");
       const toRaw = url.searchParams.get("to");
       const timezone = await householdTimezone(db, hid);
-      if (fromRaw !== null && !isValidDateOrDateTime(fromRaw)) return validation("from must be a valid date or date-time");
-      if (toRaw !== null && !isValidDateOrDateTime(toRaw)) return validation("to must be a valid date or date-time");
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
       const lowerMs = fromRaw !== null ? wallClockToUtcMs(String(fromRaw).trim(), timezone) : null;
@@ -2042,6 +2041,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         } else {
           const ms = wallClockToUtcMs(v, timezone);
           if (ms === null) return validation("to must be a valid date or date-time");
+          // Inclusive upper bound expressed as an exclusive one (+1 ms).
           upperExclusiveMs = ms + 1;
         }
       }
@@ -2049,23 +2049,21 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE household_id = ? ORDER BY id`)
         .bind(hid)
         .all();
-      let rows = ((res.results || []) as any[]).slice();
-      if (lowerMs !== null || upperExclusiveMs !== null) {
-        rows = rows.filter((r) => {
-          const ms = wallClockToUtcMs(String(r.start_at), timezone);
-          if (ms === null) return false;
-          if (lowerMs !== null && ms < lowerMs) return false;
-          if (upperExclusiveMs !== null && ms >= upperExclusiveMs) return false;
-          return true;
-        });
-      }
-      rows.sort((a, b) => {
-        const am = wallClockToUtcMs(String(a.start_at), timezone);
-        const bm = wallClockToUtcMs(String(b.start_at), timezone);
-        if (am !== bm) return (am ?? 0) - (bm ?? 0);
-        return Number(a.id) - Number(b.id);
-      });
-      const page = rows.slice(offset, offset + limit).map((r) => enrichCalendar(r, timezone));
+      // Resolve each event's start to an instant once, then filter/sort in
+      // memory so mixed date-only/wall-clock/offset values compare correctly.
+      const rows = ((res.results || []) as any[]).map((r) => ({
+        row: r,
+        ms: wallClockToUtcMs(String(r.start_at), timezone),
+      }));
+      const filtered = (lowerMs !== null || upperExclusiveMs !== null)
+        ? rows.filter(({ ms }) =>
+            ms !== null &&
+            (lowerMs === null || ms >= lowerMs) &&
+            (upperExclusiveMs === null || ms < upperExclusiveMs))
+        : rows;
+      filtered.sort((a, b) =>
+        (a.ms ?? 0) - (b.ms ?? 0) || Number(a.row.id) - Number(b.row.id));
+      const page = filtered.slice(offset, offset + limit).map(({ row }) => enrichCalendar(row, timezone));
       return json({ events: page }, 200, PRIVATE);
     }
 
