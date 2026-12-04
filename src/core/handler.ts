@@ -39,13 +39,28 @@ function isRecurrence(value: unknown): value is Recurrence | null {
   return value === null || value === undefined || value === "none" || (typeof value === "string" && (RECURRENCES as readonly string[]).includes(value));
 }
 
-function advanceDue(due: string, recurrence: Recurrence): string | null {
-  const d = new Date(due);
-  if (Number.isNaN(d.getTime())) return null;
+// Shifts a stored date value by one recurrence step while keeping its
+// representation: a date-only value stays date-only, a wall-clock value stays
+// wall-clock, and a value with an explicit offset stays an absolute instant.
+function shiftValue(value: string, recurrence: string): string | null {
+  const v = String(value ?? "").trim();
+  if (!isValidDate(v)) return null;
+  const dateOnly = isIsoDate(v);
+  const d = new Date(dateOnly || hasExplicitZone(v) ? v : `${v.replace(" ", "T")}Z`);
   if (recurrence === "daily") d.setUTCDate(d.getUTCDate() + 1);
   else if (recurrence === "weekly") d.setUTCDate(d.getUTCDate() + 7);
-  else if (recurrence === "monthly") d.setUTCMonth(d.getUTCMonth() + 1);
-  return d.toISOString();
+  else if (recurrence === "monthly") {
+    // Clamp to the last day of the target month so Jan 31 advances to
+    // Feb 28/29 instead of rolling over into March.
+    const day = d.getUTCDate();
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + 1);
+    const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    d.setUTCDate(Math.min(day, lastDay));
+  }
+  else return null;
+  if (dateOnly) return d.toISOString().slice(0, 10);
+  return hasExplicitZone(v) ? d.toISOString() : d.toISOString().slice(0, 19).replace("T", " ");
 }
 
 function isPriority(value: unknown): value is Priority {
@@ -72,38 +87,104 @@ function inventoryStatus(row: any): { low_stock: boolean; expiring: boolean; day
   return { low_stock, expiring, days_until_expiry };
 }
 
-function isReminderDue(row: any): boolean {
-  return (
-    !!row.remind_at &&
-    !row.reminded &&
-    !Number.isNaN(Date.parse(row.remind_at)) &&
-    Date.parse(row.remind_at) <= Date.now()
-  );
+// Stored values without an explicit UTC offset are wall-clock values in the
+// household timezone; date-only values mean the start of that local day.
+// Values ending in `Z` or a numeric offset are absolute instants.
+function hasExplicitZone(value: string): boolean {
+  return /(?:z|[+-]\d{2}:?\d{2})$/i.test(value.trim());
 }
 
-function enrichCalendar(row: any): any {
+export function wallClockToUtcMs(value: string, tz: string): number | null {
+  const v = String(value ?? "").trim();
+  if (!v || Number.isNaN(Date.parse(v))) return null;
+  if (hasExplicitZone(v)) return Date.parse(v);
+  const wall = isIsoDate(v) ? Date.parse(`${v}T00:00:00Z`) : Date.parse(`${v.replace(" ", "T")}Z`);
+  if (Number.isNaN(wall)) return null;
+  // Sample the offset twice so a DST change next to the boundary is respected.
+  const offset = tzOffsetMs(tz, new Date(wall));
+  return wall - tzOffsetMs(tz, new Date(wall - offset));
+}
+
+export function localDayStartMs(tz: string, dayOffset = 0, now: Date = new Date()): number {
+  return Date.parse(`${tzDayStartUtc(tz, dayOffset, now).replace(" ", "T")}Z`);
+}
+
+export function localDateInTz(tz: string, now: Date = new Date(), dayOffset = 0): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(now.getTime() + dayOffset * 86400000));
+}
+
+async function householdTimezone(db: Db, hid: string): Promise<string> {
+  const hh = (await db
+    .prepare("SELECT timezone FROM households WHERE id = ?")
+    .bind(hid)
+    .first()) as { timezone?: string } | null;
+  return hh?.timezone || "UTC";
+}
+
+export function isReminderDue(row: any, tz = "UTC", now: Date = new Date()): boolean {
+  if (!row || !row.remind_at || row.reminded) return false;
+  const ms = wallClockToUtcMs(String(row.remind_at), tz);
+  return ms !== null && ms <= now.getTime();
+}
+
+// Due-date filters resolve due dates in the household timezone. A date-only
+// value covers the whole local day; a wall-clock value is an instant. `overdue`
+// keeps the "open tasks only" rule.
+export function matchesDue(row: any, due: string, tz = "UTC", now: Date = new Date()): boolean {
+  if (!row || !row.due_at) return false;
+  const raw = String(row.due_at).trim();
+  const dateOnly = isIsoDate(raw);
+  const localToday = localDateInTz(tz, now);
+  if (due === "overdue") {
+    if (row.status !== "open") return false;
+    if (dateOnly) return raw < localToday;
+    const ms = wallClockToUtcMs(raw, tz);
+    return ms !== null && ms < now.getTime();
+  }
+  const days = due === "week" ? 7 : 1;
+  if (dateOnly) return raw >= localToday && raw < localDateInTz(tz, now, days);
+  const ms = wallClockToUtcMs(raw, tz);
+  return ms !== null && ms >= localDayStartMs(tz, 0, now) && ms < localDayStartMs(tz, days, now);
+}
+
+function enrichCalendar(row: any, tz = "UTC"): any {
   if (!row) return row;
-  return { ...row, all_day: !!row.all_day, reminded: !!row.reminded, reminder_due: isReminderDue(row) };
+  return { ...row, all_day: !!row.all_day, reminded: !!row.reminded, reminder_due: isReminderDue(row, tz) };
 }
 
 // Expenses keep `reminded` as the stored 0/1 flag for API compatibility; the
 // derived `reminder_due` is what the UI uses to surface a due bill reminder.
-function enrichExpense(row: any): any {
+function enrichExpense(row: any, tz = "UTC"): any {
   if (!row) return row;
-  return { ...row, reminder_due: isReminderDue(row) };
+  return { ...row, reminder_due: isReminderDue(row, tz) };
+}
+
+function storedValueMs(value: string): number {
+  const v = String(value ?? "").trim();
+  if (!v) return Number.NaN;
+  return Date.parse(hasExplicitZone(v) || isIsoDate(v) ? v : `${v.replace(" ", "T")}Z`);
 }
 
 function advanceEvent(start: string, end: string | null, recurrence: string): { start: string; end: string | null } | null {
-  const s = new Date(start);
-  if (Number.isNaN(s.getTime())) return null;
-  const duration = end ? Date.parse(end) - Date.parse(start) : 0;
-  if (recurrence === "daily") s.setUTCDate(s.getUTCDate() + 1);
-  else if (recurrence === "weekly") s.setUTCDate(s.getUTCDate() + 7);
-  else if (recurrence === "monthly") s.setUTCMonth(s.getUTCMonth() + 1);
-  else return null;
-  const newStart = s.toISOString();
-  const newEnd = end && duration >= 0 ? new Date(Date.parse(newStart) + duration).toISOString() : end;
-  return { start: newStart, end: newEnd };
+  const nextStart = shiftValue(start, recurrence);
+  if (!nextStart) return null;
+  if (!end) return { start: nextStart, end: null };
+  const duration = storedValueMs(end) - storedValueMs(start);
+  const nextStartMs = storedValueMs(nextStart);
+  if (Number.isNaN(duration) || Number.isNaN(nextStartMs) || duration < 0) return { start: nextStart, end };
+  const endMs = nextStartMs + duration;
+  const rawEnd = String(end).trim();
+  const nextEnd = isIsoDate(rawEnd)
+    ? new Date(endMs).toISOString().slice(0, 10)
+    : hasExplicitZone(rawEnd)
+      ? new Date(endMs).toISOString()
+      : new Date(endMs).toISOString().slice(0, 19).replace("T", " ");
+  return { start: nextStart, end: nextEnd };
 }
 
 function tzOffsetMs(tz: string, at: Date): number {
@@ -792,28 +873,21 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       }
 
       const due = url.searchParams.get("due");
-      if (due === "overdue") {
-        where.push("due_at IS NOT NULL AND datetime(due_at) < datetime('now') AND status = 'open'");
-      } else if (due === "today" || due === "week") {
-        const hh = (await db
-          .prepare("SELECT timezone FROM households WHERE id = ?")
-          .bind(hid)
-          .first()) as { timezone?: string } | null;
-        const tz = hh?.timezone || "UTC";
-        const days = due === "week" ? 7 : 1;
-        const start = tzDayStartUtc(tz, 0);
-        const end = tzDayStartUtc(tz, days);
-        where.push("due_at IS NOT NULL AND datetime(due_at) >= ? AND datetime(due_at) < ?");
-        params.push(start, end);
-      } else if (due) {
+      if (due && due !== "overdue" && due !== "today" && due !== "week") {
         return validation("due must be overdue, today, or week");
       }
+      const timezone = await householdTimezone(db, hid);
+      const now = new Date();
 
       const res = await db
         .prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE ${where.join(" AND ")} ORDER BY id DESC`)
         .bind(...params)
         .all();
-      return json({ tasks: res.results || [] }, 200, PRIVATE);
+      const rows = ((res.results || []) as any[]).filter((t) => !due || matchesDue(t, due, timezone, now));
+      // The UI badge uses the same rule as `due=overdue`: a date-only due date is
+      // overdue only after the household-local day ends.
+      const tasks = rows.map((t) => ({ ...t, overdue: matchesDue(t, "overdue", timezone, now) }));
+      return json({ tasks }, 200, PRIVATE);
     }
 
     if (method === "POST" && !taskId) {
@@ -935,7 +1009,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       params.push(taskId, hid);
       await db.prepare(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ? AND household_id = ?`).bind(...params).run();
       if (body.completed === true && (existing as any).status !== "done" && (existing as any).recurrence && (existing as any).due_at) {
-        const nextDue = advanceDue((existing as any).due_at, (existing as any).recurrence);
+        const nextDue = shiftValue((existing as any).due_at, (existing as any).recurrence);
         if (nextDue) {
           await db
             .prepare(
@@ -998,20 +1072,17 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       // Owners alone manage categories; defaults and in-use categories are protected.
       if (mem.role !== "owner") return forbidden();
       const category = (await db
-        .prepare("SELECT id, is_default FROM categories WHERE id = ? AND household_id = ?")
+        .prepare(
+          `SELECT c.is_default,
+                  EXISTS(SELECT 1 FROM expenses e WHERE e.household_id = c.household_id AND e.category_id = c.id) AS in_use,
+                  EXISTS(SELECT 1 FROM budget_limits b WHERE b.household_id = c.household_id AND b.category_id = c.id) AS budgeted
+           FROM categories c WHERE c.id = ? AND c.household_id = ?`,
+        )
         .bind(categoryId, hid)
         .first()) as any;
       if (!category) return notFound();
       if (category.is_default) return conflict("category_in_use", "Default categories cannot be deleted");
-      const inUse = await db
-        .prepare("SELECT 1 FROM expenses WHERE household_id = ? AND category_id = ? LIMIT 1")
-        .bind(hid, categoryId)
-        .first();
-      const budgeted = await db
-        .prepare("SELECT 1 FROM budget_limits WHERE household_id = ? AND category_id = ? LIMIT 1")
-        .bind(hid, categoryId)
-        .first();
-      if (inUse || budgeted) return conflict("category_in_use", "Category is in use");
+      if (category.in_use || category.budgeted) return conflict("category_in_use", "Category is in use");
       await db.prepare("DELETE FROM categories WHERE id = ? AND household_id = ?").bind(categoryId, hid).run();
       await logAudit(db, hid, user.sub, "category.delete", String(categoryId));
       return new Response(null, { status: 204 });
@@ -1213,10 +1284,11 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       .bind(expenseId, hid)
       .first()) as any;
     if (!existing) return notFound();
-    if (!existing.recurrence || existing.recurrence === "none") return validation("expense is not recurring");
-    const rawNext = advanceDue(existing.date, existing.recurrence as Recurrence);
-    if (!rawNext) return validation("invalid recurrence");
-    const next = /^\d{4}-\d{2}-\d{2}$/.test(existing.date) ? rawNext.slice(0, 10) : rawNext;
+    const recurrence = existing.recurrence as Recurrence;
+    if (!existing.recurrence || recurrence === "none") return validation("expense is not recurring");
+    const next = shiftValue(existing.date, recurrence);
+    if (!next) return validation("invalid recurrence");
+    const nextRemind = existing.remind_at ? shiftValue(existing.remind_at, recurrence) : null;
     const info = await db
       .prepare(
         "INSERT INTO expenses (household_id, amount_cents, currency, category_id, date, payer_id, split_method, notes, recurrence, remind_at, reminded, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
@@ -1230,8 +1302,8 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         existing.payer_id,
         existing.split_method,
         existing.notes,
-        existing.recurrence,
-        existing.remind_at ? (/^\d{4}-\d{2}-\d{2}$/.test(existing.remind_at) ? advanceDue(existing.remind_at, existing.recurrence as Recurrence)?.slice(0, 10) ?? existing.remind_at : advanceDue(existing.remind_at, existing.recurrence as Recurrence)) : null,
+        recurrence,
+        nextRemind,
         user.sub,
       )
       .run();
@@ -1240,6 +1312,13 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     for (const s of (splitRes.results || []) as any[]) {
       await db.prepare("INSERT INTO expense_splits (expense_id, user_id, share_value, amount_cents) VALUES (?, ?, ?, ?)").bind(info.meta.last_row_id, s.user_id, s.share_value, s.amount_cents).run();
     }
+    // The copy carries the recurrence and its reminder, so retiring the source
+    // keeps one instance per period: a second advance is rejected instead of
+    // creating a duplicate.
+    await db
+      .prepare("UPDATE expenses SET recurrence = NULL, reminded = 1 WHERE id = ? AND household_id = ?")
+      .bind(expenseId, hid)
+      .run();
     const row = (await db.prepare(`SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE id = ?`).bind(info.meta.last_row_id).first()) as any;
     const splits = (await db.prepare("SELECT user_id, share_value, amount_cents FROM expense_splits WHERE expense_id = ?").bind(info.meta.last_row_id).all()).results || [];
     return json({ expense: { ...row, splits } }, 201, PRIVATE);
@@ -1260,20 +1339,19 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     }
 
     if (method === "GET" && !expenseId && url.searchParams.get("reminders") === "true") {
-      // Due bill reminders (FR-023): list bills whose remind_at has passed and
-      // that have not been acknowledged, and create one in-app notification per
-      // user/bill (deduped by notification existence).
-      if (!(await getMembership(db, hid, user.sub))) return forbidden();
+      // Due bill reminders (FR-023): list bills whose remind_at has passed in the
+      // household timezone and that have not been acknowledged, and create one
+      // in-app notification per user/bill (deduped by notification existence).
+      const [membership, timezone] = await Promise.all([getMembership(db, hid, user.sub), householdTimezone(db, hid)]);
+      if (!membership) return forbidden();
       const res = await db
         .prepare(
           `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE household_id = ? AND voided = 0 AND remind_at IS NOT NULL AND reminded = 0 ORDER BY remind_at, id`,
         )
         .bind(hid)
         .all();
-      const now = Date.now();
-      const dueRows = ((res.results || []) as any[]).filter(
-        (r) => !Number.isNaN(Date.parse(r.remind_at)) && Date.parse(r.remind_at) <= now,
-      );
+      const now = new Date();
+      const dueRows = ((res.results || []) as any[]).filter((r) => isReminderDue(r, timezone, now));
       for (const r of dueRows) {
         const alreadyNotified = await db
           .prepare(
@@ -1285,7 +1363,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
           await createNotification(db, user.sub, hid, "bill.reminder", { expense_id: r.id });
         }
       }
-      return json({ reminders: dueRows.map(enrichExpense) }, 200, PRIVATE);
+      return json({ reminders: dueRows }, 200, PRIVATE);
     }
 
     if (method === "GET" && !expenseId) {
@@ -1317,8 +1395,9 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         filters.push("date <= ?");
         filterParams.push(toFilter);
       }
-      const [membership, expenseRes, splitRes, receiptRes] = await Promise.all([
+      const [membership, timezone, expenseRes, splitRes, receiptRes] = await Promise.all([
         db.prepare("SELECT role FROM memberships WHERE household_id = ? AND user_id = ? AND active = 1").bind(hid, user.sub).first(),
+        householdTimezone(db, hid),
         db
           .prepare(
             `SELECT ${EXPENSE_COLUMNS} FROM expenses WHERE ${filters.join(" AND ")} ORDER BY date DESC, id DESC LIMIT ? OFFSET ?`,
@@ -1334,7 +1413,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         db.prepare(`SELECT ${RECEIPT_COLUMNS} FROM receipts WHERE household_id = ? ORDER BY id`).bind(hid).all(),
       ]);
       if (!membership) return forbidden();
-      const expenses = ((expenseRes.results || []) as any[]).map(enrichExpense);
+      const expenses = ((expenseRes.results || []) as any[]).map((e) => enrichExpense(e, timezone));
       const splitsByExpense = new Map<number, SplitRow[]>();
       for (const s of (splitRes.results || []) as any[]) {
         const list = splitsByExpense.get(s.expense_id) || [];
@@ -1521,6 +1600,27 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         params: [hid, user.sub, "expense.update", String(expenseId)],
       });
       await db.batch(patchStmts);
+      // Members newly added to the splits get the same in-app notice as on create
+      // (FR-020, FR-070); participants already on the expense are not re-notified.
+      const previousMembers = new Set(((splitRes.results || []) as SplitRow[]).map((s) => s.user_id));
+      const addedMembers = draft.splits.filter((s) => !previousMembers.has(s.user_id) && s.user_id !== user.sub);
+      if (addedMembers.length) {
+        try {
+          await db.batch(
+            addedMembers.map((split) => ({
+              sql: "INSERT INTO notifications (user_id, household_id, type, payload_json) VALUES (?, ?, ?, ?)",
+              params: [
+                split.user_id,
+                hid,
+                "expense.split",
+                JSON.stringify({ expense_id: Number(expenseId), amount_cents: draft.amount_cents }),
+              ],
+            })),
+          );
+        } catch {
+          // Notifications are best-effort; never fail the primary operation.
+        }
+      }
       return json({ expense: { ...row, splits: draft.splits } }, 200, PRIVATE);
     }
 
@@ -1871,15 +1971,22 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         next.end,
         existing.all_day,
         existing.recurrence,
-        existing.remind_at ? advanceEvent(existing.remind_at, null, existing.recurrence)?.start ?? existing.remind_at : null,
+        existing.remind_at ? shiftValue(existing.remind_at, existing.recurrence) ?? existing.remind_at : null,
         user.sub,
       )
+      .run();
+    // As with bills, the copy owns the recurrence and reminder; the source is
+    // retired so advancing it twice cannot duplicate the next instance.
+    await db
+      .prepare("UPDATE calendar_events SET recurrence = NULL, reminded = 1 WHERE id = ? AND household_id = ?")
+      .bind(eventId, hid)
       .run();
     const row = await db
       .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE id = ?`)
       .bind(info.meta.last_row_id)
       .first();
-    return json({ event: enrichCalendar(row) }, 201, PRIVATE);
+    const timezone = await householdTimezone(db, hid);
+    return json({ event: enrichCalendar(row, timezone) }, 201, PRIVATE);
   }
 
   const calendarMatch = path.match(/^\/api\/households\/([^/]+)\/calendar(?:\/(\d+))?$/);
@@ -1893,13 +2000,14 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
     // Reminders due now (in-app) — must be checked before the generic list.
     if (method === "GET" && url.searchParams.get("reminders") === "true") {
+      const timezone = await householdTimezone(db, hid);
       const res = await db
         .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE household_id = ? AND remind_at IS NOT NULL AND reminded = 0 ORDER BY remind_at, id`)
         .bind(hid)
         .all();
-      const now = Date.now();
-      const dueRows = ((res.results || []) as any[]).filter((r) => !Number.isNaN(Date.parse(r.remind_at)) && Date.parse(r.remind_at) <= now);
-      const due = dueRows.map(enrichCalendar);
+      const now = new Date();
+      const dueRows = ((res.results || []) as any[]).filter((r) => isReminderDue(r, timezone, now));
+      const due = dueRows.map((r) => enrichCalendar(r, timezone));
       for (const r of dueRows) {
         // Dedup by notification existence, not by the user-acknowledged `reminded` flag,
         // so a reminder stays listed until acknowledged but notifies only once.
@@ -1917,19 +2025,50 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     }
 
     if (method === "GET" && !eventId) {
-      const from = url.searchParams.get("from");
-      const to = url.searchParams.get("to");
-      const where = ["household_id = ?"];
-      const params: any[] = [hid];
-      if (from) { where.push("start_at >= ?"); params.push(from); }
-      if (to) { where.push("start_at <= ?"); params.push(to); }
+      const fromRaw = url.searchParams.get("from");
+      const toRaw = url.searchParams.get("to");
+      const timezone = await householdTimezone(db, hid);
       const limit = Math.min(Number(url.searchParams.get("limit") || 50), 200);
       const offset = Math.max(Number(url.searchParams.get("offset") || 0), 0);
+      const lowerMs = fromRaw !== null ? wallClockToUtcMs(String(fromRaw).trim(), timezone) : null;
+      if (fromRaw !== null && lowerMs === null) return validation("from must be a valid date or date-time");
+      let upperExclusiveMs: number | null = null;
+      if (toRaw !== null) {
+        const v = String(toRaw).trim();
+        if (isIsoDate(v)) {
+          const d = new Date(Date.parse(`${v}T00:00:00Z`));
+          d.setUTCDate(d.getUTCDate() + 1);
+          const next = d.toISOString().slice(0, 10);
+          const ms = wallClockToUtcMs(next, timezone);
+          if (ms === null) return validation("to must be a valid date or date-time");
+          upperExclusiveMs = ms;
+        } else {
+          const ms = wallClockToUtcMs(v, timezone);
+          if (ms === null) return validation("to must be a valid date or date-time");
+          // Inclusive upper bound expressed as an exclusive one (+1 ms).
+          upperExclusiveMs = ms + 1;
+        }
+      }
       const res = await db
-        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE ${where.join(" AND ")} ORDER BY start_at, id LIMIT ? OFFSET ?`)
-        .bind(...params, limit, offset)
+        .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE household_id = ? ORDER BY id`)
+        .bind(hid)
         .all();
-      return json({ events: ((res.results || []) as any[]).map(enrichCalendar) }, 200, PRIVATE);
+      const events = ((res.results || []) as any[]).map((row) => ({
+        row,
+        ms: wallClockToUtcMs(String(row.start_at), timezone),
+      }));
+      const inRange =
+        lowerMs === null && upperExclusiveMs === null
+          ? events
+          : events.filter(
+              ({ ms }) =>
+                ms !== null &&
+                (lowerMs === null || ms >= lowerMs) &&
+                (upperExclusiveMs === null || ms < upperExclusiveMs),
+            );
+      inRange.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0) || Number(a.row.id) - Number(b.row.id));
+      const page = inRange.slice(offset, offset + limit).map(({ row }) => enrichCalendar(row, timezone));
+      return json({ events: page }, 200, PRIVATE);
     }
 
     if (method === "POST" && !eventId) {
@@ -1966,7 +2105,8 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE id = ?`)
         .bind(info.meta.last_row_id)
         .first();
-      return json({ event: enrichCalendar(row) }, 201, PRIVATE);
+      const timezone = await householdTimezone(db, hid);
+      return json({ event: enrichCalendar(row, timezone) }, 201, PRIVATE);
     }
 
     if (method === "PATCH" && eventId) {
@@ -2020,7 +2160,8 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE id = ?`)
         .bind(eventId)
         .first();
-      return json({ event: enrichCalendar(row) }, 200, PRIVATE);
+      const timezone = await householdTimezone(db, hid);
+      return json({ event: enrichCalendar(row, timezone) }, 200, PRIVATE);
     }
 
     if (method === "DELETE" && eventId) {

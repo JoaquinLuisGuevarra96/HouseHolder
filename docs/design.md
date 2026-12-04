@@ -70,7 +70,7 @@ Not modelled (deferred): maintenance (FR-050–052), email/push (FR-071/072), ba
 - Migrations applied opportunistically in `ensureSchema`. Removals soft where noted (`active = 0`); tasks/expenses hard-deleted scoped by `household_id`.
 - Receipts stored in R2 (`env.FILES`); metadata in `Receipt` table. Local dev stores receipt bytes under `./data/receipts/<r2_key>` to mirror R2.
 - Audit log (`AuditLog`: id, household_id, actor_id, action, target, created_at) records membership/role/invite/settings/expense changes.
-- Date handling: `due_at`/`date`/`start_at` are ISO strings validated with `Date.parse`; relative filters use SQLite `date('now')`/`datetime('now')` (UTC). Household timezone stored; applied where noted.
+- Date handling: `due_at`/`date`/`start_at`/`remind_at` are ISO strings validated with `Date.parse`. Values without an explicit UTC offset, including date-only values, are wall-clock in the household timezone; values ending in `Z` or a numeric offset are absolute instants. Task `due` filters, the task list's derived `overdue` flag and bill/calendar reminder checks use the household timezone. Advancing a recurring value preserves its representation (a date-only value stays date-only), and the UI parses stored values without re-localizing date-only days.
 - `Cache-Control: private, no-store` on personalized responses.
 - V2 requires an R2 binding named `FILES` (provision via `sites_add_storage` r2) in preview/production; local dev uses the filesystem shim.
 
@@ -96,7 +96,7 @@ Base `/api`. JSON in/out. Auth required except `/api/health`. Household context 
 - `DELETE /api/households/:hid/members/:uid` — owner only; deactivates.
 
 ### Tasks (carried)
-- `GET /api/households/:hid/tasks` — filters: assignee, status, priority, due (overdue/today/week).
+- `GET /api/households/:hid/tasks` — filters: assignee, status, priority, due (overdue/today/week). Each task carries a derived `overdue` flag computed with the household timezone, so the UI badge agrees with `due=overdue`.
 - `POST /api/households/:hid/tasks` — body `{title, description?, assignee_id?, due_at?, priority?, recurrence?}`.
 - `PATCH /api/households/:hid/tasks/:id` — partial update incl. `completed` and `recurrence`.
 - `DELETE /api/households/:hid/tasks/:id` — hard delete.
@@ -111,6 +111,7 @@ Base `/api`. JSON in/out. Auth required except `/api/health`. Household context 
 - `PATCH /api/households/:hid/expenses/:id` — partial update (amount, category, date, notes, splits); void via `voided: true`.
 - `DELETE /api/households/:hid/expenses/:id` — owner only or creator; hard delete if no receipt, else void.
 - `GET /api/households/:hid/expenses/summary?month=YYYY-MM` — monthly totals by category (FR-024).
+- `POST /api/households/:hid/expenses/:id/advance` — recurring bills: copies the next instance (advanced `date`/`remind_at`, same splits) and retires the source (recurrence cleared, reminder acknowledged), so a second advance returns 400 (FR-023).
 - `GET /api/households/:hid/balances` — net balances per member (FR-025).
 - `POST /api/households/:hid/settlements` — body `{from_user, to_user, amount_cents, note?}`. Records settlement; updates balances.
 - `GET /api/households/:hid/budgets` / `POST .../budgets` / `PATCH .../budgets/:id` — per-category monthly limits (FR-026) with in-app alert on exceed.
@@ -133,15 +134,16 @@ Base `/api`. JSON in/out. Auth required except `/api/health`. Household context 
 - `POST /api/households/:hid/events` — body `{title, description?, start_at, end_at, all_day?, recurrence?}`.
 - `PATCH /api/households/:hid/events/:id` — partial update.
 - `DELETE /api/households/:hid/events/:id` — hard delete.
+- `POST /api/households/:hid/calendar/:id/advance` — copies the next instance (advanced start/end/reminder) and retires the source, mirroring bills (FR-042).
 - `GET /api/households/:hid/reminders` — list pending reminders for caller.
-- Recurring bills (FR-023) and recurring events generate next instance on completion/due date (guarded against duplicates).
+- Recurring bills (FR-023) and recurring events advance only through that explicit endpoint; the source is retired so instances cannot be duplicated.
 
 ### Notifications (V2, FR-070)
 - `GET /api/notifications` — caller's notifications (paginated), newest first.
 - `GET /api/notifications/unread-count` — `{count}` for badge.
 - `PATCH /api/notifications/:id` — `{read: true}`.
 - `POST /api/notifications/read-all` — mark all read.
-- Notifications are created server-side on: task assignment, expense split, low-stock/expiry, reminder due, invite. In-app only in V2.
+- Notifications are created server-side on: task assignment, expense split (on create and for members newly added by an expense edit), low-stock/expiry, reminder due, invite. In-app only in V2; the client refreshes the badge on focus and once a minute while visible.
 
 ### Errors
 `{error: {code, message}}`. Codes: `unauthorized` (401), `forbidden` (403), `not_found` (404), `validation` (400), `conflict` (409) plus `invite_used`/`already_member`/`last_owner`/`cannot_remove_self`/`category_in_use`, `invite_expired` (410).
@@ -169,8 +171,8 @@ Base `/api`. JSON in/out. Auth required except `/api/health`. Household context 
 - **Expense:** create → splits computed → balances updated → notification to split members; optional receipt upload to R2.
 - **Settlement:** record → balances adjusted.
 - **Low-stock/expiry:** on inventory view or scheduled check (request-time) → notification.
-- **Bill reminder:** request-time check of due expense reminders → in-app list + one `bill.reminder` notification per member; acknowledge with `PATCH .../expenses/:id {reminded:true}`.
-- **Recurring bill:** a member marks the bill paid and advances it (`POST .../expenses/:id/advance`), which copies the next instance. Manual advance is intended in V2 (no Workers cron).
+- **Reminders:** request-time checks list due calendar events (`reminder.due`) and due bills (`bill.reminder`, acknowledged with `PATCH .../expenses/:id {reminded:true}`) and notify each checking member once.
+- **Recurrence:** an explicit advance (`POST .../expenses/:id/advance`, `POST .../calendar/:id/advance`) copies the next instance and retires the source: the copy owns the recurrence and its advanced reminder, while the source's recurrence is cleared and its reminder acknowledged, so advancing twice cannot duplicate an instance. Task completion generates the next task instance and is guarded by the task's status; V2 has no Workers cron.
 - **Calendar event creation** → visible to all active members.
 
 ---
@@ -198,8 +200,8 @@ Maintenance (FR-050–052), email/push (FR-071/072), doc tag/search/link (FR-061
 
 ## 10. Open design decisions
 
-1. **Timezone:** due/date filters use UTC; household `timezone` applied for calendar display where feasible (fixed-offset via `tzDayStartUtc`).
-2. **Recurrence:** daily/weekly/monthly; the next instance is generated by an explicit advance action (task completion, bill advance, event advance). Manual advance is intended in V2 because Workers have no background scheduler; request-time checks only surface reminders.
+1. **Timezone:** task `due` filters (`overdue`/`today`/`week`) and bill/calendar reminder due checks use the household `timezone`. Date-only values mean the start of that local day; wall-clock values without an offset are read as local. The offset is sampled at request time (`tzDayStartUtc`), so a DST transition can move a boundary by up to an hour.
+2. **Recurrence:** daily/weekly/monthly; the next instance is generated by an explicit advance action (task completion, bill advance, event advance). Bill and event advance move the recurrence to the new instance and retire the source. Manual advance is intended in V2 because Workers have no background scheduler; request-time checks only surface reminders.
 3. **Reminders delivery:** in-app only in V2; no background jobs (Workers constraint) — request-time generation + polling.
 4. **Receipts storage:** R2 `FILES` binding; metadata in D1; local dev uses filesystem shim.
 5. **Categories:** default set seeded per household on first access; custom unique (case-insensitive).
@@ -212,3 +214,42 @@ Maintenance (FR-050–052), email/push (FR-071/072), doc tag/search/link (FR-061
 ## 11. Traceability
 
 Design elements map to FR/NFR IDs in `docs/requirements-v2.md` (V2) and `docs/requirements.md` (v1), and to tests in `docs/traceability.md` and the suite (`src/core/parity.test.ts`, `src/worker/worker.test.ts`, `src/server/tasks.test.ts`). V2 modules are outside the current test plan until implemented.
+
+---
+
+## 12. V3 visual design (locked 2026-12-04)
+
+V3 raises the single-page UI (`public/index.html`) to a consumer-grade standard without backend changes (see `docs/requirements-v3.md`). The following visual decisions are locked and are the source of truth for the V3 implementation. They supersede the ad-hoc tokens currently in `public/index.html`.
+
+### 12.1 Personality
+- **Warm & friendly**: clean, approachable, family-oriented. Spacious layout, rounded-but-not-bubbly shapes, warm neutrals. Not dense/utility, not playful-colorful.
+
+### 12.2 Color tokens (light / dark)
+- **Primary:** teal `#0f766e` (light) / `#14b8a6` (dark) — calm, homey, trustworthy (Cozi-like family-organizer direction).
+- **Accent (CTAs / highlights):** coral `#ea580c` (light) / `#fb923c` (dark) — warmth and energy; used sparingly.
+- **Surfaces:** warm off-white `#fafaf7` (light bg) / `#ffffff` (surface); dark `#0f1419` (bg) / `#1a2029` (surface).
+- **Text:** `#1f2933` (light) / `#e6ecf3` (dark); muted `#5b6675` / `#9aa6b5`.
+- **Borders:** `#e6e2da` (light) / `#2a3442` (dark).
+- **Semantic:** danger `#d63333`/`#ff6b6b` (unchanged role).
+- **Default theme:** light. Toggle persists in `localStorage` (`hh-theme`); `prefers-color-scheme` used only when no stored choice.
+
+### 12.3 Typography
+- **Display (headings):** Bitter (slab serif, warm, homey) — Google Fonts, weights 400/600/700.
+- **Body / UI:** Mulish (clean, minimalist sans) — Google Fonts, weights 400/500/600.
+- Rationale: distinctive, warm, and uncommon in AI-generated projects (avoids Inter/Poppins/Space Grotesk/Fraunces/DM Sans defaults).
+- Base size 16px; scale 1.125 (major second) for headings.
+
+### 12.4 Shape & spacing
+- **Corner radius:** medium — `--radius: 10px`, `--radius-sm: 6px` (cards 10px, inputs/buttons 6px).
+- **Max content width:** 960px (spacious).
+- **Spacing scale:** 4/8/12/16/24/32px.
+- **Elevation:** single soft shadow token; no heavy drop shadows.
+
+### 12.5 Motion & accessibility
+- Respect `prefers-reduced-motion` (already in place).
+- Visible `:focus-visible` outline (teal, 2px, 2px offset).
+- Skip link to main content; semantic landmarks; `aria-pressed` on theme toggle.
+- WCAG 2.1 AA contrast targets for all text on surfaces.
+
+### 12.6 Out of scope for V3 (unchanged)
+- No framework migration, no new endpoints, no PWA/native apps.

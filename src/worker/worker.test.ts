@@ -410,12 +410,13 @@ describe("worker timezone-aware due filters", () => {
     for (const t of ["tasks"]) await env.DB.prepare("DELETE FROM tasks").run();
   });
 
-  function isoNow(offsetMs = 0): string {
-    return new Date(Date.now() + offsetMs).toISOString().slice(0, 19).replace("T", " ");
+  // Wall-clock time in the household timezone (Etc/GMT+5 is UTC-5).
+  function isoLocal(offsetMs = 0): string {
+    return new Date(Date.now() - 5 * 3600000 + offsetMs).toISOString().slice(0, 19).replace("T", " ");
   }
 
   test("a task due now is included in due=today for a non-UTC household", async () => {
-    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "now-task", due_at: isoNow() }));
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "now-task", due_at: isoLocal() }));
     const res = await api(`/api/households/${hid}/tasks?due=today`, owner);
     expect(res.status).toBe(200);
     const { tasks } = (await res.json()) as any;
@@ -423,7 +424,7 @@ describe("worker timezone-aware due filters", () => {
   });
 
   test("a task due 10 days out is excluded from due=week", async () => {
-    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "far-task", due_at: isoNow(10 * 86400000) }));
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "far-task", due_at: isoLocal(10 * 86400000) }));
     const res = await api(`/api/households/${hid}/tasks?due=week`, owner);
     expect(res.status).toBe(200);
     const { tasks } = (await res.json()) as any;
@@ -431,7 +432,7 @@ describe("worker timezone-aware due filters", () => {
   });
 
   test("a task due 2 days ago (open) appears in due=overdue", async () => {
-    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "old-task", due_at: isoNow(-2 * 86400000) }));
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "old-task", due_at: isoLocal(-2 * 86400000) }));
     const res = await api(`/api/households/${hid}/tasks?due=overdue`, owner);
     expect(res.status).toBe(200);
     const { tasks } = (await res.json()) as any;
@@ -756,5 +757,137 @@ describe("worker notifications triggers (FR-070)", () => {
     const no = await api("/api/notifications", owner);
     const noBody = await no.json() as any;
     expect(noBody.notifications).toHaveLength(0);
+  });
+});
+
+describe("worker household-timezone due filters", () => {
+  const owner: TestUser = { sub: "tz-due-owner" };
+  let hid: string;
+
+  beforeEach(async () => {
+    await env.DB.prepare("DELETE FROM tasks").run();
+    hid = await ensureDefaultHousehold(env.DB, owner.sub);
+    // Etc/GMT+11 is UTC-11: the household-local date lags the UTC date.
+    await env.DB.prepare("UPDATE households SET timezone = ? WHERE id = ?").bind("Etc/GMT+11", hid).run();
+  });
+
+  function localDate(offsetDays = 0): string {
+    return new Date(Date.now() - 11 * 3600000 + offsetDays * 86400000).toISOString().slice(0, 10);
+  }
+
+  test("a date-only task due on the local date is today, not overdue", async () => {
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "local-today", due_at: localDate() }));
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "local-yesterday", due_at: localDate(-1) }));
+
+    const today = (await (await api(`/api/households/${hid}/tasks?due=today`, owner)).json()) as any;
+    expect(today.tasks.map((t: any) => t.title)).toEqual(["local-today"]);
+
+    const overdue = (await (await api(`/api/households/${hid}/tasks?due=overdue`, owner)).json()) as any;
+    expect(overdue.tasks.map((t: any) => t.title)).toEqual(["local-yesterday"]);
+
+    // The derived badge flag matches the filter on D1 too.
+    const all = (await (await api(`/api/households/${hid}/tasks`, owner)).json()) as any;
+    const flags = new Map(all.tasks.map((t: any) => [t.title, t.overdue]));
+    expect(flags.get("local-today")).toBe(false);
+    expect(flags.get("local-yesterday")).toBe(true);
+  });
+
+  test("the week window ends after seven household-local days", async () => {
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "day-6", due_at: localDate(6) }));
+    await api(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "day-7", due_at: localDate(7) }));
+
+    const week = (await (await api(`/api/households/${hid}/tasks?due=week`, owner)).json()) as any;
+    expect(week.tasks.map((t: any) => t.title)).toEqual(["day-6"]);
+  });
+});
+
+describe("worker household-timezone bill reminders", () => {
+  const owner: TestUser = { sub: "tz-bill-owner" };
+  let hid: string;
+
+  beforeEach(async () => {
+    for (const t of ["notifications", "expense_splits", "expenses", "categories"]) {
+      await env.DB.prepare(`DELETE FROM ${t}`).run();
+    }
+    hid = await ensureDefaultHousehold(env.DB, owner.sub);
+    await env.DB.prepare("UPDATE households SET timezone = ? WHERE id = ?").bind("Etc/GMT+11", hid).run();
+  });
+
+  async function createBill(remindAt: string): Promise<number> {
+    const cats = await api(`/api/households/${hid}/categories`, owner);
+    const categoryId = ((await cats.json()) as any).categories[0].id;
+    const res = await api(`/api/households/${hid}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 250,
+      date: "2026-12-02",
+      category_id: categoryId,
+      remind_at: remindAt,
+    }));
+    expect(res.status).toBe(201);
+    return ((await res.json()) as any).expense.id;
+  }
+
+  test("a date-only reminder is due on the household-local date", async () => {
+    const localToday = new Date(Date.now() - 11 * 3600000).toISOString().slice(0, 10);
+    const localTomorrow = new Date(Date.now() - 11 * 3600000 + 86400000).toISOString().slice(0, 10);
+    const dueId = await createBill(localToday);
+    const futureId = await createBill(localTomorrow);
+
+    const listed = (await (await api(`/api/households/${hid}/expenses?reminders=true`, owner)).json()) as any;
+    expect(listed.reminders.map((r: any) => r.id)).toEqual([dueId]);
+
+    const expenses = (await (await api(`/api/households/${hid}/expenses`, owner)).json()) as any;
+    const byId = new Map(expenses.expenses.map((e: any) => [e.id, e]));
+    expect(byId.get(dueId).reminder_due).toBe(true);
+    expect(byId.get(futureId).reminder_due).toBe(false);
+  });
+
+  test("an explicit UTC instant is compared as an instant", async () => {
+    const id = await createBill(new Date(Date.now() - 1000).toISOString());
+    const listed = (await (await api(`/api/households/${hid}/expenses?reminders=true`, owner)).json()) as any;
+    expect(listed.reminders.map((r: any) => r.id)).toEqual([id]);
+  });
+});
+
+describe("worker recurrence advance retirement (FR-023, FR-042)", () => {
+  const owner: TestUser = { sub: "advance-owner" };
+  let hid: string;
+
+  beforeEach(async () => {
+    for (const t of ["notifications", "expense_splits", "expenses", "categories", "calendar_events"]) {
+      await env.DB.prepare(`DELETE FROM ${t}`).run();
+    }
+    hid = await ensureDefaultHousehold(env.DB, owner.sub);
+  });
+
+  test("advancing a recurring bill retires the source on D1", async () => {
+    const cats = (await (await api(`/api/households/${hid}/categories`, owner)).json()) as any;
+    const created = await api(`/api/households/${hid}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 640, date: "2027-02-01", category_id: cats.categories[0].id, recurrence: "monthly", remind_at: "2027-02-01",
+    }));
+    const billId = ((await created.json()) as any).expense.id;
+
+    const first = await api(`/api/households/${hid}/expenses/${billId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(first.status).toBe(201);
+    expect(((await first.json()) as any).expense).toMatchObject({ date: "2027-03-01", remind_at: "2027-03-01" });
+
+    const again = await api(`/api/households/${hid}/expenses/${billId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(again.status).toBe(400);
+    const list = (await (await api(`/api/households/${hid}/expenses`, owner)).json()) as any;
+    expect(list.expenses.map((e: any) => e.date)).toEqual(["2027-03-01", "2027-02-01"]);
+  });
+
+  test("advancing an all-day event keeps date-only values on D1", async () => {
+    const created = await api(`/api/households/${hid}/calendar`, owner, jsonInit("POST", {
+      title: "Bin day", start_at: "2027-02-01", all_day: true, recurrence: "weekly", remind_at: "2027-02-01",
+    }));
+    expect(created.status).toBe(201);
+    const evId = ((await created.json()) as any).event.id;
+
+    const next = await api(`/api/households/${hid}/calendar/${evId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(next.status).toBe(201);
+    expect(((await next.json()) as any).event).toMatchObject({ start_at: "2027-02-08", remind_at: "2027-02-08", recurrence: "weekly" });
+
+    const again = await api(`/api/households/${hid}/calendar/${evId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(again.status).toBe(400);
   });
 });

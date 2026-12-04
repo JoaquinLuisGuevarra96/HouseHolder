@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach } from "bun:test";
-import { db, ensureDefaultHousehold } from "./db";
+import { db, wrappedDb, ensureDefaultHousehold } from "./db";
 import { handle } from "./index";
+import { handle as coreHandle } from "../core/handler";
 
 const ORIGIN = "http://127.0.0.1:3000";
 const base = "http://localhost";
@@ -18,7 +19,21 @@ describe("dev UI", () => {
     expect(res.headers.get("content-type")).toContain("text/html");
     const html = await res.text();
     expect(html).toContain("HouseHolder");
-    expect(html).toContain("filterAssignee");
+    expect(html).toContain('/app.js');
+  });
+
+  test("GET /app.js serves the client script", async () => {
+    const res = await handle(new Request(`${base}/app.js`));
+    expect(res.status).toBe(200);
+    const js = await res.text();
+    expect(js).toContain("filterAssignee");
+  });
+
+  test("GET /styles.css serves the stylesheet", async () => {
+    const res = await handle(new Request(`${base}/styles.css`));
+    expect(res.status).toBe(200);
+    const css = await res.text();
+    expect(css).toContain("--primary");
   });
 });
 
@@ -81,5 +96,43 @@ describe("per-user data isolation (DB level)", () => {
     const first = ensureDefaultHousehold("user-c");
     const second = ensureDefaultHousehold("user-c");
     expect(first).toBe(second);
+  });
+});
+describe("XSS safety (UI rendering)", () => {
+  test("served HTML contains no innerHTML usage", async () => {
+    const res = await handle(new Request(`${base}/`));
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).not.toContain("innerHTML");
+  });
+
+  test("served app.js contains no innerHTML usage", async () => {
+    const res = await handle(new Request(`${base}/app.js`));
+    expect(res.status).toBe(200);
+    const js = await res.text();
+    expect(js).not.toContain("innerHTML");
+  });
+
+  test("served app.js renders user-controlled fields via textContent", async () => {
+    const res = await handle(new Request(`${base}/app.js`));
+    const js = await res.text();
+    expect(js).toContain("title.textContent = t.title");
+    expect(js).toContain(".textContent = labelFor(");
+  });
+
+  test("crafted XSS payload round-trips verbatim as JSON (client must escape)", async () => {
+    const hid = ensureDefaultHousehold("xss-user");
+    const payload = '<img src=x onerror=alert(1)>';
+    db.run("INSERT INTO tasks (household_id, title, created_by) VALUES (?, ?, ?)", [hid, payload, "xss-user"]);
+
+    const res = await coreHandle(new Request(`${base}/api/households/${hid}/tasks`), {
+      db: wrappedDb,
+      auth: { getUser: async () => ({ sub: "xss-user", email: "x@y.z" }) },
+      origin: base,
+    });
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { tasks: { title: string }[] };
+    expect(data.tasks).toHaveLength(1);
+    expect(data.tasks[0].title).toBe(payload);
   });
 });
