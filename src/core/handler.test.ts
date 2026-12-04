@@ -3,7 +3,7 @@ import { describe, test, expect, beforeAll, beforeEach } from "bun:test";
 import { createBunDb } from "../server/db.ts";
 import { ensureSchema, ensureDefaultHousehold } from "./db.ts";
 import type { Db } from "./db.ts";
-import { handle } from "./handler.ts";
+import { handle, isReminderDue, matchesDue } from "./handler.ts";
 
 const ORIGIN = "http://127.0.0.1:8787";
 const HID = "personal-owner";
@@ -746,7 +746,7 @@ describe("handler (in-memory)", () => {
     const reminders = await request(`/api/households/${HID}/expenses?reminders=true`, owner);
     expect(reminders.status).toBe(200);
     expect((reminders.body as any).reminders).toHaveLength(1);
-    expect((reminders.body as any).reminders[0]).toMatchObject({ id: expenseId, amount_cents: 500, reminder_due: true });
+    expect((reminders.body as any).reminders[0]).toMatchObject({ id: expenseId, amount_cents: 500 });
 
     const ownerNotifs = await request("/api/notifications", owner);
     const billNotifs = (ownerNotifs.body as any).notifications.filter((n: any) => n.type === "bill.reminder");
@@ -1025,7 +1025,6 @@ describe("handler (in-memory)", () => {
     const adv = await request(`/api/households/${HID}/expenses/${billId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
     expect(adv.status).toBe(201);
     expect((adv.body as any).expense.date).toBe("2027-01-02");
-    // advance again on the original (now? original still exists) -> generates another? guard: original recurrence still present, so second advance creates duplicate instance; instead verify non-recurring guard already covered.
 
     // recurring event advance generates next instance
     const start = new Date(Date.now() + 86400000).toISOString();
@@ -1036,6 +1035,109 @@ describe("handler (in-memory)", () => {
     expect((eAdv.body as any).event.title).toBe("E");
     const list = await request(`/api/households/${HID}/calendar`, owner);
     expect((list.body as any).events.length).toBe(2);
+  });
+
+  test("advancing a recurring bill retires the source instance (FR-023)", async () => {
+    const owner: TestUser = { sub: "advance-bill-owner" };
+    await request("/api/me", owner);
+    const hh = await request("/api/households", owner, jsonInit("POST", { name: "Advance Bills" }));
+    const hid = (hh.body as any).household.id;
+    const cats = await request(`/api/households/${hid}/categories`, owner);
+    const categoryId = (cats.body as any).categories[0].id;
+    const bill = await request(`/api/households/${hid}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 725, date: "2027-02-01", category_id: categoryId, recurrence: "monthly", remind_at: "2027-02-01",
+    }));
+    expect(bill.status).toBe(201);
+    const billId = (bill.body as any).expense.id;
+
+    const first = await request(`/api/households/${hid}/expenses/${billId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(first.status).toBe(201);
+    expect((first.body as any).expense).toMatchObject({ date: "2027-03-01", remind_at: "2027-03-01", recurrence: "monthly", reminded: 0 });
+
+    // The copy owns the recurrence, so the source can no longer be advanced and
+    // no duplicate instance is created.
+    const again = await request(`/api/households/${hid}/expenses/${billId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(again.status).toBe(400);
+    const list = await request(`/api/households/${hid}/expenses`, owner);
+    const expenses = (list.body as any).expenses as any[];
+    expect(expenses.map((e) => e.date)).toEqual(["2027-03-01", "2027-02-01"]);
+    expect(expenses.find((e) => e.id === billId)).toMatchObject({ recurrence: null, reminded: 1 });
+  });
+
+  test("advancing an all-day recurring event keeps date-only values and retires the source (FR-042)", async () => {
+    const owner: TestUser = { sub: "advance-event-owner" };
+    await request("/api/me", owner);
+    const hh = await request("/api/households", owner, jsonInit("POST", { name: "Advance Events" }));
+    const hid = (hh.body as any).household.id;
+    const ev = await request(`/api/households/${hid}/calendar`, owner, jsonInit("POST", {
+      title: "Bin day", start_at: "2027-02-01", end_at: "2027-02-01", all_day: true, recurrence: "weekly", remind_at: "2027-02-01",
+    }));
+    expect(ev.status).toBe(201);
+    const evId = (ev.body as any).event.id;
+
+    const next = await request(`/api/households/${hid}/calendar/${evId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(next.status).toBe(201);
+    expect((next.body as any).event).toMatchObject({ start_at: "2027-02-08", end_at: "2027-02-08", remind_at: "2027-02-08", recurrence: "weekly" });
+
+    const again = await request(`/api/households/${hid}/calendar/${evId}/advance`, owner, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(again.status).toBe(400);
+    const list = await request(`/api/households/${hid}/calendar`, owner);
+    const events = (list.body as any).events as any[];
+    expect(events.map((e) => e.start_at)).toEqual(["2027-02-01", "2027-02-08"]);
+    expect(events.find((e) => e.id === evId)).toMatchObject({ recurrence: null, reminded: true });
+  });
+
+  test("members newly added to an expense's splits are notified (FR-020, FR-070)", async () => {
+    const owner: TestUser = { sub: "split-edit-owner" };
+    const member: TestUser = { sub: "split-edit-member" };
+    await request("/api/me", owner);
+    await request("/api/me", member);
+    const hh = await request("/api/households", owner, jsonInit("POST", { name: "Split Edits" }));
+    const hid = (hh.body as any).household.id;
+    const invite = await request(`/api/households/${hid}/invites`, owner, jsonInit("POST", { role: "member" }));
+    const accepted = await request(`/api/invites/${(invite.body as any).invite.id}/accept`, member, { method: "POST", headers: { Origin: ORIGIN } });
+    expect(accepted.status).toBe(200);
+    const cats = await request(`/api/households/${hid}/categories`, owner);
+    const categoryId = (cats.body as any).categories[0].id;
+
+    const created = await request(`/api/households/${hid}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 900, date: "2026-12-03", category_id: categoryId, split_method: "percent",
+      splits: [{ user_id: owner.sub, value: 100 }],
+    }));
+    expect(created.status).toBe(201);
+    const expenseId = (created.body as any).expense.id;
+    const before = await request("/api/notifications", member);
+    expect((before.body as any).notifications).toHaveLength(0);
+
+    // Moving the split to the member notifies them once.
+    const patched = await request(`/api/households/${hid}/expenses/${expenseId}`, owner, jsonInit("PATCH", {
+      splits: [{ user_id: member.sub, value: 100 }],
+    }));
+    expect(patched.status).toBe(200);
+    const after = await request("/api/notifications", member);
+    const splitNotifs = (after.body as any).notifications.filter((n: any) => n.type === "expense.split");
+    expect(splitNotifs).toHaveLength(1);
+    expect(JSON.parse(splitNotifs[0].payload_json)).toMatchObject({ expense_id: expenseId, amount_cents: 900 });
+
+    // Re-saving the same splits does not notify again.
+    await request(`/api/households/${hid}/expenses/${expenseId}`, owner, jsonInit("PATCH", { notes: "unchanged splits" }));
+    const again = await request("/api/notifications", member);
+    expect((again.body as any).notifications.filter((n: any) => n.type === "expense.split")).toHaveLength(1);
+  });
+
+  test("a completed date-only recurring task keeps a date-only next due date (FR-011)", async () => {
+    const owner: TestUser = { sub: "advance-task-owner" };
+    await request("/api/me", owner);
+    const hh = await request("/api/households", owner, jsonInit("POST", { name: "Advance Tasks" }));
+    const hid = (hh.body as any).household.id;
+    const created = await request(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title: "Water plants", due_at: "2027-02-01", recurrence: "weekly" }));
+    expect(created.status).toBe(201);
+    const taskId = (created.body as any).task.id;
+
+    await request(`/api/households/${hid}/tasks/${taskId}`, owner, jsonInit("PATCH", { completed: true }));
+    const list = await request(`/api/households/${hid}/tasks`, owner);
+    const dues = ((list.body as any).tasks as any[]).filter((t) => t.title === "Water plants").map((t) => t.due_at).sort();
+    expect(dues).toEqual(["2027-02-01", "2027-02-08"]);
   });
 
   test("shopping list PATCH quantity and checked toggle (FR-032)", async () => {
@@ -1167,5 +1269,107 @@ describe("handler (in-memory)", () => {
     expect((memberNotifs.body as any).notifications[0].type).toBe("expense.split");
     const ownerNotifs = await request("/api/notifications", owner);
     expect((ownerNotifs.body as any).notifications).toHaveLength(0);
+  });
+});
+describe("household-timezone reminder and due boundaries", () => {
+  // 18:00 UTC on 2026-12-03 is 07:00 on 2026-12-04 in Etc/GMT-13 (UTC+13)
+  // and 07:00 on 2026-12-03 in Etc/GMT+11 (UTC-11).
+  const now = new Date("2026-12-03T18:00:00.000Z");
+
+  test("a date-only bill reminder is due at local midnight, not UTC midnight", () => {
+    expect(isReminderDue({ remind_at: "2026-12-04" }, "Etc/GMT-13", now)).toBe(true);
+    expect(isReminderDue({ remind_at: "2026-12-04" }, "UTC", now)).toBe(false);
+    expect(isReminderDue({ remind_at: "2026-12-05" }, "Etc/GMT-13", now)).toBe(false);
+    expect(isReminderDue({ remind_at: "2026-12-03" }, "Etc/GMT+11", now)).toBe(true);
+  });
+
+  test("a wall-clock bill reminder is read in the household timezone", () => {
+    // 09:00 local on 2026-12-03 in Etc/GMT+11 is 20:00 UTC, still in the future.
+    expect(isReminderDue({ remind_at: "2026-12-03T09:00" }, "Etc/GMT+11", now)).toBe(false);
+    expect(isReminderDue({ remind_at: "2026-12-03T09:00" }, "UTC", now)).toBe(true);
+    expect(isReminderDue({ remind_at: "2026-12-02T23:00" }, "Etc/GMT+11", now)).toBe(true);
+  });
+
+  test("an explicit UTC instant ignores the household timezone", () => {
+    expect(isReminderDue({ remind_at: "2026-12-03T18:00:00Z" }, "Etc/GMT-13", now)).toBe(true);
+    expect(isReminderDue({ remind_at: "2026-12-03T18:00:01Z" }, "Etc/GMT-13", now)).toBe(false);
+  });
+
+  test("an acknowledged bill reminder is never due", () => {
+    expect(isReminderDue({ remind_at: "2026-12-01", reminded: 1 }, "Etc/GMT-13", now)).toBe(false);
+  });
+
+  test("date-only due filters follow the household-local date", () => {
+    expect(matchesDue({ due_at: "2026-12-03", status: "open" }, "today", "Etc/GMT+11", now)).toBe(true);
+    expect(matchesDue({ due_at: "2026-12-03", status: "open" }, "overdue", "Etc/GMT+11", now)).toBe(false);
+    expect(matchesDue({ due_at: "2026-12-02", status: "open" }, "overdue", "Etc/GMT+11", now)).toBe(true);
+    expect(matchesDue({ due_at: "2026-12-02", status: "done" }, "overdue", "Etc/GMT+11", now)).toBe(false);
+    expect(matchesDue({ due_at: "2026-12-04", status: "open" }, "today", "Etc/GMT-13", now)).toBe(true);
+    expect(matchesDue({ due_at: "2026-12-03", status: "open" }, "overdue", "Etc/GMT-13", now)).toBe(true);
+    expect(matchesDue({ due_at: "2026-12-05", status: "open" }, "today", "Etc/GMT-13", now)).toBe(false);
+  });
+
+  test("the week window covers seven household-local days from local midnight", () => {
+    expect(matchesDue({ due_at: "2026-12-03", status: "open" }, "week", "Etc/GMT+11", now)).toBe(true);
+    expect(matchesDue({ due_at: "2026-12-09T23:59", status: "open" }, "week", "Etc/GMT+11", now)).toBe(true);
+    expect(matchesDue({ due_at: "2026-12-10T00:00", status: "open" }, "week", "Etc/GMT+11", now)).toBe(false);
+  });
+
+  test("wall-clock due values cross local midnight with the household timezone", () => {
+    expect(matchesDue({ due_at: "2026-12-03T23:00", status: "open" }, "today", "Etc/GMT+11", now)).toBe(true);
+    expect(matchesDue({ due_at: "2026-12-04T01:00", status: "open" }, "today", "Etc/GMT+11", now)).toBe(false);
+    expect(matchesDue({ due_at: "2026-12-03T23:00", status: "open" }, "today", "UTC", now)).toBe(true);
+  });
+
+  test("a date-only bill reminder is listed for a non-UTC household (FR-023)", async () => {
+    const owner: TestUser = { sub: "tz-bill-owner" };
+    await request("/api/me", owner);
+    const hh = await request("/api/households", owner, jsonInit("POST", { name: "TZ Bills", timezone: "Etc/GMT+11" }));
+    const hid = (hh.body as any).household.id;
+    const cats = await request(`/api/households/${hid}/categories`, owner);
+    const categoryId = (cats.body as any).categories[0].id;
+    const localToday = new Date(Date.now() - 11 * 3600000).toISOString().slice(0, 10);
+    const created = await request(`/api/households/${hid}/expenses`, owner, jsonInit("POST", {
+      amount_cents: 100,
+      date: localToday,
+      category_id: categoryId,
+      remind_at: localToday,
+    }));
+    expect(created.status).toBe(201);
+    const id = (created.body as any).expense.id;
+    const list = await request(`/api/households/${hid}/expenses`, owner);
+    expect((list.body as any).expenses.find((e: any) => e.id === id).reminder_due).toBe(true);
+    const reminders = await request(`/api/households/${hid}/expenses?reminders=true`, owner);
+    expect(((reminders.body as any).reminders as any[]).map((r) => r.id)).toEqual([id]);
+  });
+
+  test("the task list marks overdue with the same rule as the due filter", async () => {
+    const owner: TestUser = { sub: "tz-overdue-owner" };
+    await request("/api/me", owner);
+    const hh = await request("/api/households", owner, jsonInit("POST", { name: "TZ Overdue", timezone: "Etc/GMT+11" }));
+    const hid = (hh.body as any).household.id;
+    const localToday = new Date(Date.now() - 11 * 3600000).toISOString().slice(0, 10);
+    const localYesterday = new Date(Date.now() - 11 * 3600000 - 86400000).toISOString().slice(0, 10);
+    const create = (title: string, due_at: string) =>
+      request(`/api/households/${hid}/tasks`, owner, jsonInit("POST", { title, due_at }));
+
+    await create("local-today", localToday);
+    await create("local-yesterday", localYesterday);
+    const done = await create("done-yesterday", localYesterday);
+    await request(`/api/households/${hid}/tasks/${(done.body as any).task.id}`, owner, jsonInit("PATCH", { completed: true }));
+    await create("past-instant", new Date(Date.now() - 3600000).toISOString());
+    await create("future-instant", new Date(Date.now() + 3600000).toISOString());
+
+    const list = await request(`/api/households/${hid}/tasks`, owner);
+    const flags = new Map(((list.body as any).tasks as any[]).map((t) => [t.title, t.overdue]));
+    expect(flags.get("local-today")).toBe(false);
+    expect(flags.get("local-yesterday")).toBe(true);
+    expect(flags.get("done-yesterday")).toBe(false);
+    expect(flags.get("past-instant")).toBe(true);
+    expect(flags.get("future-instant")).toBe(false);
+
+    // The badge agrees with the `due=overdue` filter.
+    const overdue = await request(`/api/households/${hid}/tasks?due=overdue`, owner);
+    expect(((overdue.body as any).tasks as any[]).map((t) => t.title).sort()).toEqual(["local-yesterday", "past-instant"]);
   });
 });

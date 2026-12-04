@@ -69,13 +69,11 @@
     .editBtn { padding: .35rem .6rem; font-size: .85rem; min-height: 2.25rem; }
     .editForm { flex-basis: 100%; display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .25rem 0 0; }
     .editForm input, .editForm select, .editForm button { padding: .35rem .5rem; font-size: .9rem; }
-    .empty { color: var(--muted); font-style: italic; padding: .75rem 0; }
     ul:empty::before { content: "Nothing here yet."; color: var(--muted); font-style: italic; display: block; padding: .75rem 0; }
     table { width: 100%; border-collapse: collapse; }
     th, td { padding: .5rem; border-bottom: 1px solid var(--border); text-align: left; }
     .section { margin: 1rem 0; }
     .section h2 { display: flex; align-items: center; gap: .5rem; }
-    .badge { background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: .1rem .5rem; font-size: .75rem; }
   </style>
 </head>
 <body>
@@ -98,7 +96,7 @@
 
   <section id="settingsSection" class="card section" hidden>
     <h2>Household settings</h2>
-    <form id="settingsForm" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;margin:0.5rem 0;">
+    <form id="settingsForm">
       <input id="settingsName" type="text" placeholder="Name" aria-label="Household name" required />
       <input id="settingsCurrency" type="text" placeholder="Currency (USD)" aria-label="Currency" style="width:7rem;" />
       <input id="settingsTz" type="text" placeholder="Timezone (e.g. UTC)" aria-label="Timezone" style="width:11rem;" />
@@ -111,11 +109,11 @@
 
   <section id="membersSection" class="card section" hidden>
     <h2>Members &amp; invites</h2>
-    <table id="membersTable" style="width:100%;border-collapse:collapse;margin:0.5rem 0;">
+    <table id="membersTable">
       <thead><tr><th scope="col" align="left">Member</th><th scope="col" align="left">Role</th><th scope="col"></th></tr></thead>
       <tbody id="membersBody"></tbody>
     </table>
-    <form id="inviteForm" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
+    <form id="inviteForm">
       <input id="inviteEmail" type="email" placeholder="Invite email (optional)" />
       <select id="inviteRole">
         <option value="member">Member</option>
@@ -207,9 +205,9 @@
     </form>
     <ul id="limitList"></ul>
     <ul id="expenseList"></ul>
-    <h2 style="font-size:1.1rem;">Balances</h2>
+    <h2>Balances</h2>
     <ul id="balanceList"></ul>
-    <h2 style="font-size:1.1rem;">Settle up</h2>
+    <h2>Settle up</h2>
     <form id="settleForm">
       <select id="settleFrom" aria-label="Paid by"></select>
       <span class="muted">pays</span>
@@ -234,7 +232,7 @@
       <input id="invThreshold" type="number" min="0" step="0.01" placeholder="Low-stock at" aria-label="Low-stock threshold" style="width:7rem;" />
       <button type="submit">Add item</button>
     </form>
-    <h2 style="font-size:1.1rem;">Shopping list</h2>
+    <h2>Shopping list</h2>
     <button type="button" id="seedLowStockBtn">Add low-stock items</button>
     <ul id="shoppingList"></ul>
     <p id="inventoryStatus" class="muted" role="status" aria-live="polite"></p>
@@ -257,7 +255,7 @@
       <input id="calRemind" type="datetime-local" aria-label="Remind at" />
       <button type="submit">Add event</button>
     </form>
-    <h2 style="font-size:1.1rem;">Due reminders</h2>
+    <h2>Due reminders</h2>
     <ul id="reminderList"></ul>
     <p id="calendarStatus" class="muted" role="status" aria-live="polite"></p>
   </section>
@@ -580,8 +578,8 @@
         }
         populateHouseholds();
         await loadMembers();
-        expenseDate.value = new Date().toISOString().slice(0, 10);
-        settleDate.value = new Date().toISOString().slice(0, 10);
+        expenseDate.value = todayInput();
+        settleDate.value = todayInput();
         budgetSection.hidden = false;
         loadBudget();
         inventorySection.hidden = false;
@@ -643,16 +641,48 @@
       }
     }
 
-    function isOverdue(task) {
-      return task.status !== "done" && task.due_at && new Date(task.due_at) < new Date();
+    // Server date values: date-only means a calendar day, a value without an
+    // offset is a wall-clock time (household-local), and Z/offset values are
+    // absolute instants. Parsing date-only values with `new Date(value)` would
+    // read them as UTC midnight and show the previous day west of UTC.
+    function parseServerDate(value) {
+      const raw = String(value || "").trim();
+      if (!raw) return null;
+      const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(raw);
+      if (dateOnly) {
+        const [y, m, d] = raw.split("-").map(Number);
+        return new Date(y, m - 1, d);
+      }
+      if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?$/.test(raw)) {
+        const [datePart, timePart] = raw.replace(" ", "T").split("T");
+        const [y, m, d] = datePart.split("-").map(Number);
+        const [hh, mm, ss] = timePart.split(":").map(Number);
+        return new Date(y, m - 1, d, hh, mm, ss || 0);
+      }
+      const date = new Date(raw);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+
+    function formatServerDate(value) {
+      const date = parseServerDate(value);
+      if (!date) return "";
+      if (/^\d{4}-\d{2}-\d{2}$/.test(String(value).trim())) {
+        return date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+      }
+      return date.toLocaleString();
     }
 
     function toLocalInput(value) {
-      if (!value) return "";
-      const date = new Date(value);
-      if (Number.isNaN(date.getTime())) return "";
+      const date = parseServerDate(value);
+      if (!date) return "";
       const pad = (n) => String(n).padStart(2, "0");
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    }
+
+    function todayInput() {
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     }
 
     function priorityName(value) {
@@ -770,8 +800,8 @@
         }
         if (t.due_at) {
           const d = document.createElement("span");
-          d.textContent = new Date(t.due_at).toLocaleString();
-          if (isOverdue(t)) d.className = "overdue";
+          d.textContent = formatServerDate(t.due_at);
+          if (t.overdue) d.className = "overdue";
           meta.append(d);
         }
         const p = document.createElement("span");
@@ -1226,7 +1256,7 @@
         name.textContent = ev.title + (ev.recurrence ? ` (${ev.recurrence})` : "");
         const meta = document.createElement("span");
         meta.className = "meta";
-        meta.textContent = `${new Date(ev.start_at).toLocaleString()}${ev.end_at ? ` – ${new Date(ev.end_at).toLocaleString()}` : ""}` + (ev.all_day ? " · all day" : "");
+        meta.textContent = `${formatServerDate(ev.start_at)}${ev.end_at ? ` – ${formatServerDate(ev.end_at)}` : ""}` + (ev.all_day ? " · all day" : "");
         const del = document.createElement("button");
         del.type = "button";
         del.className = "editBtn";
@@ -1243,7 +1273,7 @@
           adv.className = "editBtn";
           adv.textContent = "Next";
           adv.addEventListener("click", async () => {
-            const res = await fetch(`/api/households/${HID}/calendar/${ev.id}/advance`, { method: "POST" });
+            const res = await fetch(`/api/households/${HID}/calendar/${ev.id}/advance`, { method: "POST", headers: { Origin: window.location.origin } });
             if (!res.ok) { calendarStatus.textContent = "Failed to advance event."; calendarStatus.className = "error"; return; }
             loadCalendar();
           });
@@ -1409,6 +1439,15 @@
         calendarStatus.className = "error";
       }
     });
+
+    // In-app notifications have no push channel in V2, so the badge refreshes when
+    // the page regains focus and once a minute while it is visible (FR-070).
+    window.addEventListener("focus", () => {
+      if (HID) loadNotifications();
+    });
+    setInterval(() => {
+      if (HID && document.visibilityState === "visible") loadNotifications();
+    }, 60000);
 
     notifReadAllBtn.addEventListener("click", async () => {
       notificationStatus.textContent = "";
