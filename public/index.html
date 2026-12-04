@@ -16,13 +16,27 @@
       color-scheme: light dark;
     }
     @media (prefers-color-scheme: dark) {
-      :root {
+      :root:not([data-theme="light"]) {
         --bg: #0e131a; --surface: #161d27; --surface-2: #1e2733;
         --text: #e6ecf3; --muted: #9aa6b5; --border: #2a3442;
+        --primary: #4c8dff; --primary-contrast: #0b1220;
+        --danger: #ff6b6b; --success: #4ade80; --warning: #fbbf24;
         --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 12px rgba(0,0,0,.3);
       }
     }
+    html[data-theme="dark"] {
+      --bg: #0e131a; --surface: #161d27; --surface-2: #1e2733;
+      --text: #e6ecf3; --muted: #9aa6b5; --border: #2a3442;
+      --primary: #4c8dff; --primary-contrast: #0b1220;
+      --danger: #ff6b6b; --success: #4ade80; --warning: #fbbf24;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 12px rgba(0,0,0,.3);
+      color-scheme: dark;
+    }
+    html[data-theme="light"] { color-scheme: light; }
     * { box-sizing: border-box; }
+    .skip-link { position: absolute; left: -9999px; top: 0; z-index: 1000; padding: .5rem .75rem; background: var(--primary); color: var(--primary-contrast); border-radius: var(--radius-sm); }
+    .skip-link:focus { left: 1rem; top: 1rem; }
+    :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     [hidden] { display: none !important; }
     body { margin: 0; background: var(--bg); color: var(--text); padding: 1.5rem 1rem 3rem; max-width: 960px; margin-inline: auto; }
     h1 { font-size: 1.6rem; margin: 0; }
@@ -33,7 +47,7 @@
     .card > h2:first-child { margin-top: 0; }
     .app-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1rem; }
     .brand { display: flex; align-items: baseline; gap: .5rem; }
-    .brand .logo { font-size: 1.1rem; font-weight: 700; color: var(--primary); }
+    .brand .logo { font-size: 1.1rem; font-weight: 700; color: var(--primary); margin: 0; }
     .brand .tag { font-size: .8rem; color: var(--muted); }
     .header-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
     .household-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
@@ -46,11 +60,18 @@
     button:hover { filter: brightness(1.05); }
     input#title { flex: 1; min-width: 0; }
     @media (max-width: 640px) {
-      body { padding: 1rem .75rem 2rem; }
+      body { padding: 1rem .75rem 2rem; overflow-x: hidden; }
       form, .filters { gap: .75rem; }
-      input, select, button { width: 100%; box-sizing: border-box; }
+      input, select, button { width: 100% !important; box-sizing: border-box; }
       input#title, #expenseAmount, #limitAmount, #settleAmount { width: 100%; }
       table { display: block; overflow-x: auto; max-width: 100%; }
+      .card { padding: 1rem; }
+      .app-header { align-items: flex-start; }
+      .brand { flex-basis: 100%; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; animation: none !important; }
+      button:hover { filter: none; }
     }
     ul { list-style: none; padding: 0; margin: 0; }
     li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .6rem 0; border-bottom: 1px solid var(--border); }
@@ -75,14 +96,25 @@
     .section { margin: 1rem 0; }
     .section h2 { display: flex; align-items: center; gap: .5rem; }
   </style>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("hh-theme");
+        if (!t) t = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
+  <a class="skip-link" href="#tasksSection">Skip to tasks</a>
   <header class="app-header">
     <div class="brand">
-      <span class="logo">HouseHolder</span>
+      <h1 class="logo">HouseHolder</h1>
       <span class="tag">Household management</span>
     </div>
     <div class="auth-bar">
+      <button type="button" id="themeToggle" class="secondary" aria-label="Toggle color theme">Theme</button>
       <p class="muted" id="authStatus" style="margin:0;">Checking session…</p>
       <div id="householdRow" class="household-row" hidden>
         <label for="household" class="muted">Household</label>
@@ -268,6 +300,20 @@
   </section>
 
   <script>
+    const themeToggle = document.getElementById("themeToggle");
+    function applyTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      try { localStorage.setItem("hh-theme", theme); } catch (e) {}
+      if (themeToggle) {
+        themeToggle.textContent = theme === "dark" ? "Light" : "Dark";
+        themeToggle.setAttribute("aria-pressed", theme === "dark" ? "true" : "false");
+      }
+    }
+    let initialTheme = null;
+    try { initialTheme = localStorage.getItem("hh-theme"); } catch (e) {}
+    if (!initialTheme) initialTheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    applyTheme(initialTheme);
+    if (themeToggle) themeToggle.addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
     const list = document.getElementById("tasks");
     const status = document.getElementById("status");
     const authStatus = document.getElementById("authStatus");
