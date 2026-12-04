@@ -214,3 +214,42 @@ Maintenance (FR-050–052), email/push (FR-071/072), doc tag/search/link (FR-061
 ## 11. Traceability
 
 Design elements map to FR/NFR IDs in `docs/requirements-v2.md` (V2) and `docs/requirements.md` (v1), and to tests in `docs/traceability.md` and the suite (`src/core/parity.test.ts`, `src/worker/worker.test.ts`, `src/server/tasks.test.ts`). V2 modules are outside the current test plan until implemented.
+
+---
+
+## 12. V3 visual design (locked 2026-12-04)
+
+V3 raises the single-page UI (`public/index.html`) to a consumer-grade standard without backend changes (see `docs/requirements-v3.md`). The following visual decisions are locked and are the source of truth for the V3 implementation. They supersede the ad-hoc tokens currently in `public/index.html`.
+
+### 12.1 Personality
+- **Warm & friendly**: clean, approachable, family-oriented. Spacious layout, rounded-but-not-bubbly shapes, warm neutrals. Not dense/utility, not playful-colorful.
+
+### 12.2 Color tokens (light / dark)
+- **Primary:** teal `#0f766e` (light) / `#14b8a6` (dark) — calm, homey, trustworthy (Cozi-like family-organizer direction).
+- **Accent (CTAs / highlights):** coral `#ea580c` (light) / `#fb923c` (dark) — warmth and energy; used sparingly.
+- **Surfaces:** warm off-white `#fafaf7` (light bg) / `#ffffff` (surface); dark `#0f1419` (bg) / `#1a2029` (surface).
+- **Text:** `#1f2933` (light) / `#e6ecf3` (dark); muted `#5b6675` / `#9aa6b5`.
+- **Borders:** `#e6e2da` (light) / `#2a3442` (dark).
+- **Semantic:** danger `#d63333`/`#ff6b6b`, success `#1f8a4c`/`#4ade80`, warning `#b36a00`/`#fbbf24` (unchanged roles).
+- **Default theme:** light. Toggle persists in `localStorage` (`hh-theme`); `prefers-color-scheme` used only when no stored choice.
+
+### 12.3 Typography
+- **Display (headings):** Bitter (slab serif, warm, homey) — Google Fonts, weights 400/600/700.
+- **Body / UI:** Mulish (clean, minimalist sans) — Google Fonts, weights 400/500/600.
+- Rationale: distinctive, warm, and uncommon in AI-generated projects (avoids Inter/Poppins/Space Grotesk/Fraunces/DM Sans defaults).
+- Base size 16px; scale 1.125 (major second) for headings.
+
+### 12.4 Shape & spacing
+- **Corner radius:** medium — `--radius: 10px`, `--radius-sm: 6px` (cards 10px, inputs/buttons 6px).
+- **Max content width:** 960px (spacious).
+- **Spacing scale:** 4/8/12/16/24/32px.
+- **Elevation:** single soft shadow token; no heavy drop shadows.
+
+### 12.5 Motion & accessibility
+- Respect `prefers-reduced-motion` (already in place).
+- Visible `:focus-visible` outline (teal, 2px, 2px offset).
+- Skip link to main content; semantic landmarks; `aria-pressed` on theme toggle.
+- WCAG 2.1 AA contrast targets for all text on surfaces.
+
+### 12.6 Out of scope for V3 (unchanged)
+- No framework migration, no new endpoints, no PWA/native apps.
