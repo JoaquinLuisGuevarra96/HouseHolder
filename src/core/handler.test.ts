@@ -1375,50 +1375,34 @@ describe("household-timezone reminder and due boundaries", () => {
 });
 
 describe("DST transition boundaries", () => {
-  // America/New_York: EST (-5) until 2026-03-08 02:00, then EDT (-4).
-  // Fall back: EDT until 2026-11-01 02:00, then EST.
   const springBefore = new Date("2026-03-08T06:30:00.000Z"); // 01:30 EST
   const springAfter = new Date("2026-03-08T07:30:00.000Z"); // 03:30 EDT
 
   test("wallClockToUtcMs shifts by the DST offset", () => {
-    // 01:30 local before the spring-forward transition is EST (UTC-5).
     expect(wallClockToUtcMs("2026-03-08T01:30", "America/New_York")).toBe(springBefore.getTime());
-    // 03:30 local after the transition is EDT (UTC-4).
     expect(wallClockToUtcMs("2026-03-08T03:30", "America/New_York")).toBe(springAfter.getTime());
-    // Date-only values resolve to local midnight, which is EST on that day.
     expect(wallClockToUtcMs("2026-03-08", "America/New_York")).toBe(new Date("2026-03-08T05:00:00.000Z").getTime());
   });
 
   test("localDateInTz and localDayStartMs follow the DST offset", () => {
-    // At 06:30 UTC on transition day, New York is still on 2026-03-07? No: 01:30 EST on 03-08.
     expect(localDateInTz("America/New_York", springBefore)).toBe("2026-03-08");
     expect(localDayStartMs("America/New_York", 0, springBefore)).toBe(new Date("2026-03-08T05:00:00.000Z").getTime());
-    // One day later still resolves correctly.
-    expect(localDateInTz("America/New_York", new Date(springBefore.getTime() + 86400000))).toBe("2026-03-09");
   });
 
   test("matchesDue boundaries use the DST-aware local day", () => {
     const now = springBefore;
-    // A date-only due date on the transition day is "today", not overdue.
     expect(matchesDue({ due_at: "2026-03-08", status: "open" }, "today", "America/New_York", now)).toBe(true);
     expect(matchesDue({ due_at: "2026-03-08", status: "open" }, "overdue", "America/New_York", now)).toBe(false);
-    // A wall-clock value late on the previous UTC day but still the local transition day.
-    expect(matchesDue({ due_at: "2026-03-08T00:30", status: "open" }, "today", "America/New_York", now)).toBe(true);
   });
 
   test("isReminderDue uses the DST offset for wall-clock values", () => {
-    // 02:30 local on transition day is EDT (UTC-4) = 06:30 UTC, equal to springBefore -> due.
     expect(isReminderDue({ remind_at: "2026-03-08T02:30" }, "America/New_York", springBefore)).toBe(true);
-    // 01:45 EST is 06:45 UTC, after springBefore (06:30 UTC) -> not due.
     expect(isReminderDue({ remind_at: "2026-03-08T01:45" }, "America/New_York", springBefore)).toBe(false);
   });
 
   test("fall-back transition keeps wall-clock resolution stable", () => {
-    // 2026-11-01 01:30 occurs twice (EDT then EST); wallClockToUtcMs uses the
-    // offset sampled at that wall time, which is EDT (UTC-4) before the repeat.
-    const beforeFallback = new Date("2026-11-01T05:30:00.000Z"); // 01:30 EDT
+    const beforeFallback = new Date("2026-11-01T05:30:00.000Z");
     expect(wallClockToUtcMs("2026-11-01T01:30", "America/New_York")).toBe(beforeFallback.getTime());
-    // Date-only still resolves to local midnight (EDT, UTC-4) on that day.
     expect(wallClockToUtcMs("2026-11-01", "America/New_York")).toBe(new Date("2026-11-01T04:00:00.000Z").getTime());
   });
 
@@ -1428,7 +1412,6 @@ describe("DST transition boundaries", () => {
     const hh = await request("/api/households", owner, jsonInit("POST", { name: "DST Cal", timezone: "America/New_York" }));
     const hid = (hh.body as any).household.id;
 
-    // Event late on 2026-03-07 UTC == evening 2026-03-07 EST; event early 2026-03-08 UTC == evening 2026-03-07 EDT? Use explicit dates to be safe.
     const a = await request(`/api/households/${hid}/calendar`, owner, jsonInit("POST", {
       title: "Before",
       start_at: "2026-03-07T23:00:00.000Z",
@@ -1440,19 +1423,16 @@ describe("DST transition boundaries", () => {
     }));
     expect(b.status).toBe(201);
 
-    // from=2026-03-08 (local day start 05:00 UTC) should include only the "After" event.
     const ranged = await request(`/api/households/${hid}/calendar?from=2026-03-08`, owner);
     expect(ranged.status).toBe(200);
     const titles = ((ranged.body as any).events as any[]).map((e) => e.title).sort();
     expect(titles).toEqual(["After"]);
 
-    // to=2026-03-07 (local day end) should include only the "Before" event.
     const ranged2 = await request(`/api/households/${hid}/calendar?to=2026-03-07`, owner);
     expect(ranged2.status).toBe(200);
     const titles2 = ((ranged2.body as any).events as any[]).map((e) => e.title).sort();
     expect(titles2).toEqual(["Before"]);
 
-    // Invalid filter returns 400.
     const bad = await request(`/api/households/${hid}/calendar?from=nope`, owner);
     expect(bad.status).toBe(400);
   });

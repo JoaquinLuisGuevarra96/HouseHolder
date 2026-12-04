@@ -52,12 +52,11 @@ function shiftValue(value: string, recurrence: string): string | null {
   else if (recurrence === "monthly") {
     // Clamp to the last day of the target month so Jan 31 advances to
     // Feb 28/29 instead of rolling over into March.
-        const day = d.getUTCDate();
-    const nextMonthIndex = d.getUTCMonth() + 1;
-    const year = d.getUTCFullYear() + Math.floor(nextMonthIndex / 12);
-    const month = nextMonthIndex % 12;
-    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-    d.setTime(Date.UTC(year, month, Math.min(day, lastDay), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds(), d.getUTCMilliseconds()));
+    const day = d.getUTCDate();
+    d.setUTCDate(1);
+    d.setUTCMonth(d.getUTCMonth() + 1);
+    const lastDay = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    d.setUTCDate(Math.min(day, lastDay));
   }
   else return null;
   if (dateOnly) return d.toISOString().slice(0, 10);
@@ -111,7 +110,12 @@ export function localDayStartMs(tz: string, dayOffset = 0, now: Date = new Date(
 }
 
 export function localDateInTz(tz: string, now: Date = new Date(), dayOffset = 0): string {
-  return new Date(now.getTime() + tzOffsetMs(tz, now) + dayOffset * 86400000).toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(now.getTime() + dayOffset * 86400000));
 }
 
 async function householdTimezone(db: Db, hid: string): Promise<string> {
@@ -2049,21 +2053,21 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .prepare(`SELECT ${CALENDAR_COLUMNS} FROM calendar_events WHERE household_id = ? ORDER BY id`)
         .bind(hid)
         .all();
-      // Resolve each event's start to an instant once, then filter/sort in
-      // memory so mixed date-only/wall-clock/offset values compare correctly.
-      const rows = ((res.results || []) as any[]).map((r) => ({
-        row: r,
-        ms: wallClockToUtcMs(String(r.start_at), timezone),
+      const events = ((res.results || []) as any[]).map((row) => ({
+        row,
+        ms: wallClockToUtcMs(String(row.start_at), timezone),
       }));
-      const filtered = (lowerMs !== null || upperExclusiveMs !== null)
-        ? rows.filter(({ ms }) =>
-            ms !== null &&
-            (lowerMs === null || ms >= lowerMs) &&
-            (upperExclusiveMs === null || ms < upperExclusiveMs))
-        : rows;
-      filtered.sort((a, b) =>
-        (a.ms ?? 0) - (b.ms ?? 0) || Number(a.row.id) - Number(b.row.id));
-      const page = filtered.slice(offset, offset + limit).map(({ row }) => enrichCalendar(row, timezone));
+      const inRange =
+        lowerMs === null && upperExclusiveMs === null
+          ? events
+          : events.filter(
+              ({ ms }) =>
+                ms !== null &&
+                (lowerMs === null || ms >= lowerMs) &&
+                (upperExclusiveMs === null || ms < upperExclusiveMs),
+            );
+      inRange.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0) || Number(a.row.id) - Number(b.row.id));
+      const page = inRange.slice(offset, offset + limit).map(({ row }) => enrichCalendar(row, timezone));
       return json({ events: page }, 200, PRIVATE);
     }
 
