@@ -25,6 +25,18 @@ export async function handle(req: Request): Promise<Response> {
     });
   }
 
+  // Serve other static assets from public/ (e.g. styles.css, app.js).
+  if (req.method === "GET" || req.method === "HEAD") {
+    const rel = url.pathname.replace(/^\/+/, "");
+    if (rel && !rel.includes("..") && !rel.startsWith("api/")) {
+      const file = new URL(rel, new URL("../../public/", import.meta.url));
+      const f = Bun.file(file);
+      if (await f.exists()) {
+        return new Response(req.method === "HEAD" ? null : f);
+      }
+    }
+  }
+
   return coreHandle(req, {
     db: wrappedDb,
     auth,

@@ -230,7 +230,7 @@ V3 raises the single-page UI (`public/index.html`) to a consumer-grade standard 
 - **Surfaces:** warm off-white `#fafaf7` (light bg) / `#ffffff` (surface); dark `#0f1419` (bg) / `#1a2029` (surface).
 - **Text:** `#1f2933` (light) / `#e6ecf3` (dark); muted `#5b6675` / `#9aa6b5`.
 - **Borders:** `#e6e2da` (light) / `#2a3442` (dark).
-- **Semantic:** danger `#d63333`/`#ff6b6b`, success `#1f8a4c`/`#4ade80`, warning `#b36a00`/`#fbbf24` (unchanged roles).
+- **Semantic:** danger `#d63333`/`#ff6b6b` (unchanged role).
 - **Default theme:** light. Toggle persists in `localStorage` (`hh-theme`); `prefers-color-scheme` used only when no stored choice.
 
 ### 12.3 Typography
