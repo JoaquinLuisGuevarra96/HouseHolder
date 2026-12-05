@@ -906,7 +906,7 @@ describe("worker backup endpoint (NFR-008)", () => {
     );
     expect(res.status).toBe(200);
     const snapshot = (await res.json()) as any;
-    expect(Object.keys(snapshot.tables)).toHaveLength(15);
+    expect(Object.keys(snapshot.tables)).toHaveLength(19);
     // key + size are the restore invariants; contentType from a listing is best-effort
     // (miniflare returns an empty httpMetadata in list(), real get() still has it).
     expect(snapshot.r2.some((o: any) => o.key === "receipts/probe.txt" && o.size === 3)).toBe(true);

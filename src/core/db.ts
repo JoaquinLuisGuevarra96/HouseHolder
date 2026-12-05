@@ -181,6 +181,56 @@ CREATE TABLE IF NOT EXISTS receipts (
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
   FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS maintenance_entries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  item TEXT NOT NULL,
+  performed_at TEXT NOT NULL,
+  cost_cents INTEGER,
+  notes TEXT,
+  provider_id INTEGER,
+  next_due_at TEXT,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (provider_id) REFERENCES service_providers(id) ON DELETE SET NULL
+);
+CREATE TABLE IF NOT EXISTS service_providers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  contact TEXT,
+  notes TEXT,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (household_id, name),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS maintenance_attachments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  household_id TEXT NOT NULL,
+  entry_id INTEGER NOT NULL,
+  r2_key TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  uploaded_by TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
+  FOREIGN KEY (entry_id) REFERENCES maintenance_entries(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id TEXT NOT NULL,
+  household_id TEXT,
+  type TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'email',
+  enabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, type, channel),
+  FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE
+);
 -- Indexes for V2 query performance (NFR-003): every list/filter path scopes by household_id.
 CREATE INDEX IF NOT EXISTS idx_memberships_user ON memberships(user_id);
 CREATE INDEX IF NOT EXISTS idx_invitations_household ON invitations(household_id);
@@ -196,6 +246,12 @@ CREATE INDEX IF NOT EXISTS idx_calendar_household_start ON calendar_events(house
 CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, read);
 CREATE INDEX IF NOT EXISTS idx_receipts_household ON receipts(household_id);
 CREATE INDEX IF NOT EXISTS idx_receipts_expense ON receipts(expense_id);
+CREATE INDEX IF NOT EXISTS idx_maintenance_household ON maintenance_entries(household_id);
+CREATE INDEX IF NOT EXISTS idx_maintenance_next_due ON maintenance_entries(household_id, next_due_at);
+CREATE INDEX IF NOT EXISTS idx_service_providers_household ON service_providers(household_id);
+CREATE INDEX IF NOT EXISTS idx_maintenance_attachments_entry ON maintenance_attachments(entry_id);
+CREATE INDEX IF NOT EXISTS idx_maintenance_attachments_household ON maintenance_attachments(household_id);
+CREATE INDEX IF NOT EXISTS idx_notification_prefs_user ON notification_preferences(user_id);
 `;
 
 export const INVENTORY_COLUMNS = "id, household_id, name, quantity, unit, location, expiry, low_stock_threshold, created_by, created_at, updated_at";
@@ -203,6 +259,10 @@ export const SHOPPING_COLUMNS = "id, household_id, name, quantity, unit, checked
 export const CALENDAR_COLUMNS = "id, household_id, title, description, start_at, end_at, all_day, recurrence, remind_at, reminded, created_by, created_at, updated_at";
 export const NOTIFICATION_COLUMNS = "id, user_id, household_id, type, payload_json, read, created_at";
 export const RECEIPT_COLUMNS = "id, household_id, expense_id, r2_key, filename, content_type, size_bytes, uploaded_by, created_at";
+export const MAINTENANCE_COLUMNS = "id, household_id, item, performed_at, cost_cents, notes, provider_id, next_due_at, created_by, created_at";
+export const SERVICE_PROVIDER_COLUMNS = "id, household_id, name, contact, notes, created_by, created_at";
+export const MAINTENANCE_ATTACHMENT_COLUMNS = "id, household_id, entry_id, r2_key, filename, content_type, size_bytes, uploaded_by, created_at";
+export const NOTIFICATION_PREFERENCE_COLUMNS = "id, user_id, household_id, type, channel, enabled, created_at, updated_at";
 
 export interface DbStatement {
   bind(...params: any[]): DbStatement;

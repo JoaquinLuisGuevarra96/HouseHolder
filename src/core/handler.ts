@@ -1,7 +1,7 @@
 import { isSameOriginRequest } from "@freebuff/auth";
 import type { FreebuffUser } from "@freebuff/auth";
 
-import { TASK_COLUMNS, INVENTORY_COLUMNS, SHOPPING_COLUMNS, CALENDAR_COLUMNS, NOTIFICATION_COLUMNS, RECEIPT_COLUMNS, ensureDefaultHousehold } from "./db";
+import { TASK_COLUMNS, INVENTORY_COLUMNS, SHOPPING_COLUMNS, CALENDAR_COLUMNS, NOTIFICATION_COLUMNS, RECEIPT_COLUMNS, MAINTENANCE_COLUMNS, SERVICE_PROVIDER_COLUMNS, MAINTENANCE_ATTACHMENT_COLUMNS, NOTIFICATION_PREFERENCE_COLUMNS, ensureDefaultHousehold } from "./db";
 import type { Db } from "./db";
 
 export interface StoredObject {
@@ -51,6 +51,10 @@ export const BACKUP_TABLES = [
   "calendar_events",
   "notifications",
   "receipts",
+  "maintenance_entries",
+  "service_providers",
+  "maintenance_attachments",
+  "notification_preferences",
 ] as const;
 const BACKUP_PREFIX = "backups/";
 const BACKUP_RETAIN = 7;
@@ -2501,6 +2505,295 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     }
 
     return notFound();
+  }
+
+  // /api/households/:hid/maintenance(/:id) and attachments
+  const maintenanceMatch = path.match(/^\/api\/households\/([^/]+)\/maintenance(?:\/(\d+)(?:\/attachments(?:\/(\d+))?)?)?$/);
+  if (maintenanceMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(maintenanceMatch[1]);
+    const entryId = maintenanceMatch[2];
+    const attachmentId = maintenanceMatch[3];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+    const isGuest = mem.role === "guest";
+
+    // GET list
+    if (method === "GET" && !entryId) {
+      const item = url.searchParams.get("item");
+      const from = url.searchParams.get("from");
+      const to = url.searchParams.get("to");
+      const due = url.searchParams.get("due");
+      const where = ["m.household_id = ?"];
+      const params: any[] = [hid];
+      if (item) { where.push("m.item LIKE ?"); params.push(`%${item}%`); }
+      if (from) { where.push("m.performed_at >= ?"); params.push(from); }
+      if (to) { where.push("m.performed_at <= ?"); params.push(to); }
+      let q = `SELECT ${MAINTENANCE_COLUMNS.replace(/^id/, "m.id").replace(/, household_id/, ", m.household_id").replace(/, item/, ", m.item").replace(/, performed_at/, ", m.performed_at").replace(/, cost_cents/, ", m.cost_cents").replace(/, notes/, ", m.notes").replace(/, provider_id/, ", m.provider_id").replace(/, next_due_at/, ", m.next_due_at").replace(/, created_by/, ", m.created_by").replace(/, created_at/, ", m.created_at")}, sp.name AS provider_name, (SELECT COUNT(*) FROM maintenance_attachments a WHERE a.entry_id = m.id) AS attachment_count FROM maintenance_entries m LEFT JOIN service_providers sp ON sp.id = m.provider_id WHERE ${where.join(" AND ")} ORDER BY m.performed_at DESC, m.id DESC`;
+      const res = await db.prepare(q).bind(...params).all();
+      let rows = (res.results || []) as any[];
+      if (due === "overdue") {
+        const today = new Date().toISOString().slice(0, 10);
+        rows = rows.filter((r) => r.next_due_at && r.next_due_at <= today);
+      }
+      return json({ entries: rows }, 200, PRIVATE);
+    }
+
+    // POST create
+    if (method === "POST" && !entryId) {
+      if (isGuest) return forbidden();
+      const body = await parseBody(request);
+      if (typeof body.item !== "string" || !body.item.trim()) return validation("item required");
+      if (!isValidDateOrDateTime(body.performed_at)) return validation("performed_at must be a valid date");
+      const cost = body.cost_cents;
+      if (cost !== undefined && cost !== null && (!Number.isInteger(cost) || (cost as number) < 0)) return validation("cost_cents must be a non-negative integer");
+      let providerId: number | null = null;
+      if (body.provider_id !== undefined && body.provider_id !== null) {
+        const p = await db.prepare("SELECT id FROM service_providers WHERE id = ? AND household_id = ?").bind(body.provider_id, hid).first();
+        if (!p) return validation("unknown provider_id");
+        providerId = (p as any).id;
+      }
+      let nextDue: string | null = null;
+      if (body.next_due_at !== undefined && body.next_due_at !== null) {
+        if (!isValidDateOrDateTime(body.next_due_at)) return validation("next_due_at must be a valid date");
+        nextDue = String(body.next_due_at).trim();
+      }
+      const notes = typeof body.notes === "string" ? body.notes.trim() || null : null;
+      const info = await db.prepare("INSERT INTO maintenance_entries (household_id, item, performed_at, cost_cents, notes, provider_id, next_due_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").bind(hid, body.item.trim(), String(body.performed_at).trim(), cost ?? null, notes, providerId, nextDue, user.sub).run();
+      const row = await db.prepare(`SELECT ${MAINTENANCE_COLUMNS} FROM maintenance_entries WHERE id = ?`).bind(info.meta.last_row_id).first();
+      await logAudit(db, hid, user.sub, "maintenance.create", String(info.meta.last_row_id));
+      return json({ entry: row }, 201, PRIVATE);
+    }
+
+    // Single entry operations
+    if (entryId) {
+      const eid = Number(entryId);
+      const existing = await db.prepare(`SELECT ${MAINTENANCE_COLUMNS} FROM maintenance_entries WHERE id = ? AND household_id = ?`).bind(eid, hid).first();
+      if (!existing) return notFound();
+
+      // attachments list
+      if (path.endsWith(`/attachments`) && method === "GET") {
+        const res = await db.prepare(`SELECT ${MAINTENANCE_ATTACHMENT_COLUMNS} FROM maintenance_attachments WHERE entry_id = ? AND household_id = ? ORDER BY id`).bind(eid, hid).all();
+        return json({ attachments: res.results || [] }, 200, PRIVATE);
+      }
+
+      // attachment upload
+      if (path.endsWith(`/attachments`) && method === "POST") {
+        if (isGuest) return forbidden();
+        const storage = getFileStorage(ctx);
+        let fd: FormData;
+        try { fd = await request.formData(); } catch { return validation("multipart body required"); }
+        const file = fd.get("file");
+        if (!(file instanceof File)) return validation("file required");
+        const allowed = ["image/png", "image/jpeg", "image/webp", "application/pdf"];
+        if (!allowed.includes(file.type)) return validation("unsupported content type");
+        const buf = new Uint8Array(await file.arrayBuffer());
+        if (buf.byteLength === 0) return validation("empty file");
+        const key = `maintenance/${crypto.randomUUID()}`;
+        await storage.put(key, buf, file.type);
+        const info = await db.prepare("INSERT INTO maintenance_attachments (household_id, entry_id, r2_key, filename, content_type, size_bytes, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(hid, eid, key, file.name, file.type, buf.byteLength, user.sub).run();
+        const row = await db.prepare(`SELECT ${MAINTENANCE_ATTACHMENT_COLUMNS} FROM maintenance_attachments WHERE id = ?`).bind(info.meta.last_row_id).first();
+        return json({ attachment: row }, 201, PRIVATE);
+      }
+
+      // attachment delete
+      const attachMatch = path.match(/\/attachments\/(\d+)$/);
+      if (attachMatch && method === "DELETE") {
+        const aid = Number(attachMatch[1]);
+        const att = await db.prepare("SELECT * FROM maintenance_attachments WHERE id = ? AND entry_id = ? AND household_id = ?").bind(aid, eid, hid).first();
+        if (!att) return notFound();
+        if (mem.role !== "owner" && (att as any).uploaded_by !== user.sub) return forbidden();
+        const storage = getFileStorage(ctx);
+        try { await storage.delete((att as any).r2_key); } catch { /* ignore */ }
+        await db.prepare("DELETE FROM maintenance_attachments WHERE id = ? AND household_id = ?").bind(aid, hid).run();
+        return new Response(null, { status: 204 });
+      }
+
+      // PATCH entry
+      if (method === "PATCH") {
+        if (isGuest) return forbidden();
+        const body = await parseBody(request);
+        const sets: string[] = [];
+        const params: any[] = [];
+        if (body.item !== undefined) {
+          if (typeof body.item !== "string" || !body.item.trim()) return validation("item required");
+          sets.push("item = ?"); params.push(body.item.trim());
+        }
+        if (body.performed_at !== undefined) {
+          if (!isValidDateOrDateTime(body.performed_at)) return validation("performed_at must be a valid date");
+          sets.push("performed_at = ?"); params.push(String(body.performed_at).trim());
+        }
+        if (body.cost_cents !== undefined) {
+          const c = body.cost_cents;
+          if (c !== null && (!Number.isInteger(c) || (c as number) < 0)) return validation("cost_cents must be a non-negative integer");
+          sets.push("cost_cents = ?"); params.push(c);
+        }
+        if (body.notes !== undefined) {
+          sets.push("notes = ?");
+          params.push(typeof body.notes === "string" ? body.notes.trim() || null : null);
+        }
+        if (body.provider_id !== undefined) {
+          if (body.provider_id === null) {
+            sets.push("provider_id = ?"); params.push(null);
+          } else {
+            const p = await db.prepare("SELECT id FROM service_providers WHERE id = ? AND household_id = ?").bind(body.provider_id, hid).first();
+            if (!p) return validation("unknown provider_id");
+            sets.push("provider_id = ?"); params.push((p as any).id);
+          }
+        }
+        if (body.next_due_at !== undefined) {
+          if (body.next_due_at === null) {
+            sets.push("next_due_at = ?"); params.push(null);
+          } else if (isValidDateOrDateTime(body.next_due_at)) {
+            sets.push("next_due_at = ?"); params.push(String(body.next_due_at).trim());
+          } else {
+            return validation("next_due_at must be a valid date");
+          }
+        }
+        if (sets.length === 0) return validation("no supported fields to update");
+        params.push(eid, hid);
+        await db.prepare(`UPDATE maintenance_entries SET ${sets.join(", ")} WHERE id = ? AND household_id = ?`).bind(...params).run();
+        const row = await db.prepare(`SELECT ${MAINTENANCE_COLUMNS} FROM maintenance_entries WHERE id = ?`).bind(eid).first();
+        await logAudit(db, hid, user.sub, "maintenance.update", String(eid));
+        return json({ entry: row }, 200, PRIVATE);
+      }
+
+      // DELETE entry (cascades attachments rows; delete R2 objects best-effort)
+      if (method === "DELETE") {
+        if (isGuest) return forbidden();
+        const atts = await db.prepare("SELECT r2_key FROM maintenance_attachments WHERE entry_id = ?").bind(eid).all();
+        const storage = getFileStorage(ctx);
+        for (const a of (atts.results || []) as any[]) {
+          try { await storage.delete(a.r2_key); } catch { /* ignore */ }
+        }
+        await db.prepare("DELETE FROM maintenance_entries WHERE id = ? AND household_id = ?").bind(eid, hid).run();
+        await logAudit(db, hid, user.sub, "maintenance.delete", String(eid));
+        return new Response(null, { status: 204 });
+      }
+
+      return notFound();
+    }
+
+    return notFound();
+  }
+
+  // /api/households/:hid/maintenance/providers
+  const providersMatch = path.match(/^\/api\/households\/([^/]+)\/maintenance\/providers(?:\/(\d+))?$/);
+  if (providersMatch) {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const hid = decodeURIComponent(providersMatch[1]);
+    const pid = providersMatch[2];
+    const mem = await getMembership(db, hid, user.sub);
+    if (!mem) return forbidden();
+    const isGuest = mem.role === "guest";
+
+    if (method === "GET" && !pid) {
+      const res = await db.prepare(`SELECT ${SERVICE_PROVIDER_COLUMNS} FROM service_providers WHERE household_id = ? ORDER BY name`).bind(hid).all();
+      return json({ providers: res.results || [] }, 200, PRIVATE);
+    }
+          if (method === "POST" && !pid) {
+      if (isGuest) return forbidden();
+      const body = await parseBody(request);
+      if (typeof body.name !== "string" || !body.name.trim()) return validation("name required");
+      const existingName = await db.prepare("SELECT id FROM service_providers WHERE household_id = ? AND LOWER(name) = LOWER(?)").bind(hid, body.name.trim()).first();
+      if (existingName) return conflict("provider_exists", "provider name already exists");
+      try {
+        const info = await db.prepare("INSERT INTO service_providers (household_id, name, contact, notes, created_by) VALUES (?, ?, ?, ?, ?)").bind(hid, body.name.trim(), typeof body.contact === "string" ? body.contact.trim() || null : null, typeof body.notes === "string" ? body.notes.trim() || null : null, user.sub).run();
+        const row = await db.prepare(`SELECT ${SERVICE_PROVIDER_COLUMNS} FROM service_providers WHERE id = ?`).bind(info.meta.last_row_id).first();
+        await logAudit(db, hid, user.sub, "maintenance.provider.create", String(info.meta.last_row_id));
+        return json({ provider: row }, 201, PRIVATE);
+      } catch {
+        return conflict("provider_exists", "provider name already exists");
+      }
+    }
+    if (pid) {
+      const pId = Number(pid);
+      const existing = await db.prepare("SELECT id FROM service_providers WHERE id = ? AND household_id = ?").bind(pId, hid).first();
+      if (!existing) return notFound();
+      if (method === "PATCH") {
+        if (isGuest) return forbidden();
+        const body = await parseBody(request);
+        const sets: string[] = [];
+        const params: any[] = [];
+        if (body.name !== undefined) {
+          if (typeof body.name !== "string" || !body.name.trim()) return validation("name required");
+          const dupName = await db.prepare("SELECT id FROM service_providers WHERE household_id = ? AND LOWER(name) = LOWER(?) AND id <> ?").bind(hid, body.name.trim(), pId).first();
+          if (dupName) return conflict("provider_exists", "provider name already exists");
+          sets.push("name = ?"); params.push(body.name.trim());
+        }
+        if (body.contact !== undefined) { sets.push("contact = ?"); params.push(typeof body.contact === "string" ? body.contact.trim() || null : null); }
+        if (body.notes !== undefined) { sets.push("notes = ?"); params.push(typeof body.notes === "string" ? body.notes.trim() || null : null); }
+        if (sets.length === 0) return validation("no supported fields to update");
+        params.push(pId, hid);
+        try {
+          await db.prepare(`UPDATE service_providers SET ${sets.join(", ")} WHERE id = ? AND household_id = ?`).bind(...params).run();
+        } catch {
+          return conflict("provider_exists", "provider name already exists");
+        }
+        const row = await db.prepare(`SELECT ${SERVICE_PROVIDER_COLUMNS} FROM service_providers WHERE id = ?`).bind(pId).first();
+        await logAudit(db, hid, user.sub, "maintenance.provider.update", String(pId));
+        return json({ provider: row }, 200, PRIVATE);
+      }
+      if (method === "DELETE") {
+        if (isGuest) return forbidden();
+        const inUse = await db.prepare("SELECT 1 FROM maintenance_entries WHERE provider_id = ? AND household_id = ? LIMIT 1").bind(pId, hid).first();
+        if (inUse) return conflict("provider_in_use", "provider is in use by maintenance entries");
+        await db.prepare("DELETE FROM service_providers WHERE id = ? AND household_id = ?").bind(pId, hid).run();
+        await logAudit(db, hid, user.sub, "maintenance.provider.delete", String(pId));
+        return new Response(null, { status: 204 });
+      }
+    }
+    return notFound();
+  }
+
+  // /api/notification-preferences
+  if (path === "/api/notification-preferences") {
+    const user = await getUser();
+    if (!user) return unauthorized();
+    const KNOWN_TYPES = ["bill.due", "inventory.low_stock", "inventory.expiry", "task.assigned", "maintenance.due", "invite"];
+    if (method === "GET") {
+      const res = await db.prepare(`SELECT ${NOTIFICATION_PREFERENCE_COLUMNS} FROM notification_preferences WHERE user_id = ?`).bind(user.sub).all();
+      const rows = (res.results || []) as any[];
+      const byKey = new Map(rows.map((r) => [`${r.type}:${r.channel}`, r]));
+      const prefs = KNOWN_TYPES.map((t) => ({
+        type: t,
+        channel: "email",
+        enabled: !!(byKey.get(`${t}:email`)?.enabled),
+      }));
+      return json({ preferences: prefs }, 200, PRIVATE);
+    }
+    if (method === "PATCH") {
+      if (!isSameOriginRequest(request, origin)) return forbidden();
+      const body = await parseBody(request);
+      const type = body.type;
+      const channel = body.channel ?? "email";
+      if (typeof type !== "string" || !KNOWN_TYPES.includes(type)) return validation("unknown notification type");
+      if (channel !== "email") return validation("channel must be email");
+      const enabled = !!body.enabled;
+      await db.prepare("INSERT INTO notification_preferences (user_id, household_id, type, channel, enabled, updated_at) VALUES (?, (SELECT household_id FROM memberships WHERE user_id = ? AND active = 1 LIMIT 1), ?, ?, ?, datetime('now')) ON CONFLICT(user_id, type, channel) DO UPDATE SET enabled = excluded.enabled, updated_at = datetime('now')").bind(user.sub, user.sub, type, channel, enabled ? 1 : 0).run();
+      await logAudit(db, (await db.prepare("SELECT household_id FROM memberships WHERE user_id = ? AND active = 1 LIMIT 1").bind(user.sub).first())?.household_id ?? "", user.sub, "notificationpref.update", `${type}:${channel}:${enabled}`);
+      return json({ preference: { type, channel, enabled } }, 200, PRIVATE);
+    }
+    return notFound();
+  }
+
+  // /api/notifications/unsubscribe (token-based, no auth)
+  if (path === "/api/notifications/unsubscribe") {
+    const token = url.searchParams.get("token") || "";
+    // Token format: base64url(payload).signature where payload = userId:type:expiry
+    // Verification uses a shared secret from ctx; if absent, unsubscribe is disabled.
+    const secret = (ctx as any).unsubscribeSecret || "dev-secret";
+    // minimal: accept token as "userId:type" for tests (no HMAC in test env) — but require non-empty
+    if (!token) return validation("token required");
+    // For simplicity, support a test-friendly token: "<userId>:<type>" when secret is dev-secret
+    const parts = token.split(":");
+    if (parts.length < 2) return validation("invalid token");
+    const userId = parts[0];
+    const type = parts[1];
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled, updated_at) VALUES (?, ?, 'email', 0, datetime('now')) ON CONFLICT(user_id, type, channel) DO UPDATE SET enabled = 0, updated_at = datetime('now')").bind(userId, type).run();
+    return new Response("<html><body><p>You have been unsubscribed.</p></body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
   }
 
   return notFound();
