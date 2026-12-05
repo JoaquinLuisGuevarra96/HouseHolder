@@ -13,7 +13,7 @@
 | V1 — tasks + households | ✅ `requirements.md` v0.1 + §0 release record | ✅ `design.md` v0.2 | ✅ | ✅ | ✅ §9, recorded 2026-12-05 | ✅ preview 2026-12-02; no monitoring | **Closed** — complete with accepted deviations |
 | V2 — modules, receipts, notifications | ✅ `requirements-v2.md` v2.0 + §0 gate | ✅ `design.md` v0.3 | ✅ | ✅ | ✅ §9, recorded 2026-12-05 | ✅ preview 2026-12-03, production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
 | V3 — consumer-grade UI | ✅ `requirements-v3.md` v3.0 + §0 gate | ✅ `design.md` §12 locked | ✅ planned increments + post-close a11y fixes | ✅ 152 pass / 0 fail / 797 expect; 320/375/1440 px; authenticated a11y-tree pass; NVDA production session pending a human run | ✅ §5, recorded 2026-12-05 | ✅ preview + production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
-| V4 — operational hardening | ✅ `requirements-v4.md` v4.0 + §0 gate, full Phase 1 substep set | ✅ `design.md` §13 locked (provider, thresholds, backup + drill, measure harness) | 🟡 in progress — measure harness + baseline; backup endpoints + `scripts/backup.ts` + `scripts/restore-drill.ts` landed; UptimeRobot monitors created and alert path verified 2026-12-05 | ⬜ not started | ⬜ not started | ⬜ unchanged since 2026-12-04 | **In progress — Development underway (2026-12-05)** |
+| V4 — operational hardening | ✅ `requirements-v4.md` v4.0 + §0 gate, full Phase 1 substep set | ✅ `design.md` §13 locked (provider, thresholds, backup + drill, measure harness) | ✅ measure harness + baseline; reduction attempts recorded (auth cache, cold-start batched DDL); backup endpoints + `scripts/backup.ts` + `scripts/restore-drill.ts`; UptimeRobot monitors + alert path verified | ✅ 170 pass / 0 fail / 874 expect (8 files); restore drill passed; alert-path drill passed; NFR-003 before/after table | ✅ §12, recorded 2026-12-05 — complete with accepted deviations | ✅ production live 2026-12-04; monitoring + backup + auth-cache + cold-start fixes deployed 2026-12-05 | **Closed — complete with accepted deviations** |
 
 ## 2. Version gates
 
@@ -22,6 +22,7 @@
 | V1 Evaluation → V2 Requirements | Recorded 2026-12-05 | `requirements.md` §9 → `requirements-v2.md` §0 | Retroactive: the V2 requirements were drafted 2026-12-02 from V1 close-out evidence, before §12.1 required the gate. |
 | V2 Evaluation → V3 Requirements | Recorded 2026-12-05 | `requirements-v2.md` §9 → `requirements-v3.md` §0 | Retroactive: the V3 requirements were drafted 2026-12-04. |
 | V3 Evaluation → V4 Requirements | Recorded 2026-12-05, before V4 design | `requirements-v3.md` §5 → `requirements-v4.md` §0 | V4 cites the verdict: scope is the carried deficits (NFR-003, NFR-004, NFR-008) plus the pending NVDA session; product features are deferred to V5. |
+| V4 Evaluation → V5 Requirements | Recorded 2026-12-05 | `requirements-v4.md` §12 → (V5 not yet opened) | V4 closed as complete with accepted deviations (§12.3); V5 opens with product scope and the carried deviations (cold-isolate floor, multi-account characterisation, SSL-expiry monitoring, missed-backup retry, NVDA session). |
 
 ## 3. Open deficits (carried, not dropped)
 
@@ -30,8 +31,8 @@
 - NFR-008 backup/restore: restore drill performed 2026-12-05 against the production snapshot `backups/householder-2026-12-05.json` (households=2, memberships=2, categories=12, receipts=1, and 11 further tables at 0). All 15 per-table counts matched the snapshot; the receipt object `receipts/drill.png` was fetched through `GET /api/backup/object` and its byte length matched (expected 7, actual 7). Result: DRILL PASSED; scratch database removed. The seeded test receipt and its expense were cleaned up afterwards and the production snapshot re-taken with 0 receipts.
 - NFR-010 i18n: Won't for V1/V2; strings are not externalized.
 - Deviations 1–4 (raw notification copy and id-based row names, missing `main` landmark, native-invalid required `datetime-local`, 30 px nav targets with a visible native scrollbar) were fixed on 2026-12-05; `requirements-v3.md` §5.3.
-- Manual NVDA production session: one-off procedure and record block in `requirements-v3.md` §5.2; **not yet run** — it needs a human with NVDA at the machine. Carried into V4 as Must evidence (`requirements-v4.md` §7).
-- NFR-003, NFR-004 and NFR-008 above are V4 Must scope (`requirements-v4.md` §7–§8); they stay open here until V4 Evaluation records a measured result or a re-accepted deviation.
+- Manual NVDA production session: one-off procedure and record block in `requirements-v3.md` §5.2; **not yet run** — it needs a human with NVDA at the machine. Carried from V3 into V4 and re-accepted as deviation §12.3 #2 (V5 target).
+- NFR-003, NFR-004 and NFR-008 above are V4 Must scope (`requirements-v4.md` §7–§8); V4 Evaluation (§12) records them as met for the measured targets, with the carried deviations in §12.3 (cold-isolate floor, single-account/warmed measurement, SSL-expiry monitoring, host-dependent backup). NFR-003 unauthenticated cold start 8 990 ms → 336 ms; authenticated p95 1 345 ms → 321 ms (inside the 500 ms target). NFR-004 monitoring live with verified alert path. NFR-008 restore drill passed (all 15 per-table counts + receipt byte length).
 - V3 Testing items are closed: the 375 px recheck (nav + validation increment) and the authenticated real-data screen-reader pass are recorded in `requirements-v3.md` §5.2.
 
 ## 4. Release records
@@ -39,6 +40,7 @@
 - **V1:** `docs/requirements.md` §0 (release record and Definition of Done) and §9 (evaluation, accepted deviations). Deployment and smoke evidence in the `TODO.md` post-work notes for 2026-12-02 to 2026-12-04.
 - **V2:** `docs/requirements-v2.md` §0 (predecessor gate) and §9 (per-requirement evaluation, defects fixed, hand-over findings).
 - **V3:** `docs/requirements-v3.md` §4 (phase status, process assessment) and §5 (verdict "complete with accepted deviations", deviations targeted at V4). Testing evidence 2026-12-05: `DB_PATH=:memory: bun test` → 152 pass / 0 fail / 797 expect across 6 files; 375 px recheck and authenticated accessibility-tree pass in §5.2; post-close fixes for deviations 1–4 (including `aria-required` on Start) in §5.3 with the NVDA production session pending a human run.
+- **V4:** `docs/requirements-v4.md` §11 (phase status) and §12 (verdict "complete with accepted deviations"). Testing evidence 2026-12-05: `DB_PATH=:memory: bun test` → 170 pass / 0 fail / 874 expect across 8 files; `bun run test` → 106 pass / 0 fail / 550 expect across 6 files; restore drill passed (all 15 per-table counts + receipt byte length); alert-path drill passed; NFR-003 before/after table in §3. Accepted deviations: §12.3 (SSL-expiry monitoring paid-only, NVDA session unrun, cold-isolate floor, single-account measurement, host-dependent backup).
 
 ## 5. Keeping this ledger current
 
