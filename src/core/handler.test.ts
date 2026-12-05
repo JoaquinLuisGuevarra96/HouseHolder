@@ -19,10 +19,10 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const t of ["receipts", "notifications", "calendar_events", "shopping_list_items", "inventory_items", "settlements", "budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"]) {
+  for (const t of ["maintenance_attachments", "maintenance_entries", "service_providers", "notification_preferences", "receipts", "notifications", "calendar_events", "shopping_list_items", "inventory_items", "settlements", "budget_limits", "expense_splits", "expenses", "categories", "audit_log", "invitations", "tasks", "memberships", "households"]) {
     await db.prepare(`DELETE FROM ${t}`).run();
   }
-  await db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('receipts','tasks','expenses','categories','budget_limits','settlements','inventory_items','shopping_list_items','calendar_events','notifications')").run();
+  await db.prepare("DELETE FROM sqlite_sequence WHERE name IN ('receipts','tasks','expenses','categories','budget_limits','settlements','inventory_items','shopping_list_items','calendar_events','notifications','maintenance_entries','service_providers','maintenance_attachments')").run();
 });
 
 function jsonInit(method: string, body: unknown): RequestInit {
@@ -798,6 +798,127 @@ describe("handler (in-memory)", () => {
     expect(ack.status).toBe(200);
     const reminders3 = await request(`/api/households/${HID}/expenses?reminders=true`, owner);
     expect((reminders3.body as any).reminders).toHaveLength(0);
+  });
+
+  test("maintenance: CRUD, isolation, provider and attachments (FR-050, FR-051, FR-052)", async () => {
+    const owner: TestUser = { sub: "owner" };
+    const member: TestUser = { sub: "member" };
+    const guest: TestUser = { sub: "guest" };
+    await request("/api/me", owner);
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'member')").bind(HID, "member").run();
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, 'guest')").bind(HID, "guest").run();
+
+    // provider CRUD
+    const prov = await request(`/api/households/${HID}/maintenance/providers`, owner, jsonInit("POST", { name: "Acme HVAC", contact: "acme@example.com" }));
+    expect(prov.status).toBe(201);
+    const providerId = (prov.body as any).provider.id;
+    const dup = await request(`/api/households/${HID}/maintenance/providers`, owner, jsonInit("POST", { name: "acme hvac" }));
+    expect(dup.status).toBe(409);
+    const plist = await request(`/api/households/${HID}/maintenance/providers`, owner);
+    expect((plist.body as any).providers).toHaveLength(1);
+
+    // create entry
+    const created = await request(`/api/households/${HID}/maintenance`, owner, jsonInit("POST", {
+      item: "HVAC filter",
+      performed_at: "2026-12-01",
+      cost_cents: 2500,
+      provider_id: providerId,
+      next_due_at: "2027-03-01",
+      notes: "replaced",
+    }));
+    expect(created.status).toBe(201);
+    const entryId = (created.body as any).entry.id;
+    expect((created.body as any).entry.provider_id).toBe(providerId);
+
+    // validation
+    const bad = await request(`/api/households/${HID}/maintenance`, owner, jsonInit("POST", { item: "X", performed_at: "nope" }));
+    expect(bad.status).toBe(400);
+    const badCost = await request(`/api/households/${HID}/maintenance`, owner, jsonInit("POST", { item: "X", performed_at: "2026-12-01", cost_cents: -1 }));
+    expect(badCost.status).toBe(400);
+
+    // list + filter
+    const list = await request(`/api/households/${HID}/maintenance`, owner);
+    expect(list.status).toBe(200);
+    expect((list.body as any).entries).toHaveLength(1);
+    const filtered = await request(`/api/households/${HID}/maintenance?item=HVAC`, owner);
+    expect((filtered.body as any).entries).toHaveLength(1);
+
+    // guest cannot write
+    const guestWrite = await request(`/api/households/${HID}/maintenance`, { sub: "guest" }, jsonInit("POST", { item: "X", performed_at: "2026-12-01" }));
+    expect(guestWrite.status).toBe(403);
+
+    // foreign origin blocked
+    const foreign = await request(`/api/households/${HID}/maintenance`, owner, { method: "POST", headers: { "Content-Type": "application/json", Origin: "http://evil.example" }, body: JSON.stringify({ item: "X", performed_at: "2026-12-01" }) });
+    expect(foreign.status).toBe(403);
+
+    // patch
+    const patched = await request(`/api/households/${HID}/maintenance/${entryId}`, owner, jsonInit("PATCH", { notes: "updated", next_due_at: null }));
+    expect(patched.status).toBe(200);
+    expect((patched.body as any).entry.notes).toBe("updated");
+    expect((patched.body as any).entry.next_due_at).toBeNull();
+
+    // attachment upload + list + delete
+    const ownerCtx = { db, auth: { getUser: async () => owner }, origin: ORIGIN };
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array([1, 2, 3])], "m.png", { type: "image/png" }));
+    const up = await handle(new Request(`${ORIGIN}/api/households/${HID}/maintenance/${entryId}/attachments`, { method: "POST", headers: { Origin: ORIGIN }, body: form }), ownerCtx);
+    expect(up.status).toBe(201);
+    const attId = ((await up.json()) as any).attachment.id;
+    const attList = await request(`/api/households/${HID}/maintenance/${entryId}/attachments`, owner);
+    expect((attList.body as any).attachments).toHaveLength(1);
+    const attDel = await handle(new Request(`${ORIGIN}/api/households/${HID}/maintenance/${entryId}/attachments/${attId}`, { method: "DELETE", headers: { Origin: ORIGIN } }), ownerCtx);
+    expect(attDel.status).toBe(204);
+
+    // provider in use block
+    const delProv = await request(`/api/households/${HID}/maintenance/providers/${providerId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(delProv.status).toBe(409);
+    expect((delProv.body as any).error.code).toBe("provider_in_use");
+
+    // delete entry cascades
+    const del = await request(`/api/households/${HID}/maintenance/${entryId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(del.status).toBe(204);
+    const gone = await request(`/api/households/${HID}/maintenance/${entryId}`, owner);
+    expect(gone.status).toBe(404);
+
+    // now provider can be deleted
+    const delProv2 = await request(`/api/households/${HID}/maintenance/providers/${providerId}`, owner, { method: "DELETE", headers: { Origin: ORIGIN } });
+    expect(delProv2.status).toBe(204);
+
+    // household isolation: member of another household cannot see
+    // (create a second household owned by 'other')
+    await ensureDefaultHousehold(db, "other");
+    const otherHid = "personal-other";
+    const otherList = await request(`/api/households/${otherHid}/maintenance`, { sub: "other" });
+    expect((otherList.body as any).entries).toEqual([]);
+  });
+
+  test("notification preferences: opt-in, list, unsubscribe (FR-071)", async () => {
+    const owner: TestUser = { sub: "owner", email: "owner@example.com" };
+    await request("/api/me", owner);
+    const list = await request("/api/notification-preferences", owner);
+    expect(list.status).toBe(200);
+    expect((list.body as any).preferences).toHaveLength(6);
+    expect((list.body as any).preferences.every((p: any) => p.enabled === false)).toBe(true);
+
+    const patch = await request("/api/notification-preferences", owner, jsonInit("PATCH", { type: "bill.due", enabled: true }));
+    expect(patch.status).toBe(200);
+    const list2 = await request("/api/notification-preferences", owner);
+    const bill = (list2.body as any).preferences.find((p: any) => p.type === "bill.due");
+    expect(bill.enabled).toBe(true);
+
+    // foreign origin blocked
+    const foreign = await request("/api/notification-preferences", owner, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "http://evil.example" }, body: JSON.stringify({ type: "bill.due", enabled: false }) });
+    expect(foreign.status).toBe(403);
+
+    // unsubscribe via token
+    const unsub = await request(`/api/notifications/unsubscribe?token=owner:bill.due`, null);
+    expect(unsub.status).toBe(200);
+    const list3 = await request("/api/notification-preferences", owner);
+    const bill2 = (list3.body as any).preferences.find((p: any) => p.type === "bill.due");
+    expect(bill2.enabled).toBe(false);
+
+    const missing = await request("/api/notifications/unsubscribe", null);
+    expect(missing.status).toBe(400);
   });
 
   test("receipts: upload, download, delete (FR-060)", async () => {

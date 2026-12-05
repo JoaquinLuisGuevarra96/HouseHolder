@@ -404,7 +404,7 @@ The original §14.1 picked Knock. Challenging it on the project's own lean princ
 
 **Settled decision (D-V5-1, revised).** Use a **single direct transactional email sender** (one account, one credential set, one send path), with preference management and unsubscribe handled in application code against `NotificationPreference` and a signed-token unsubscribe endpoint. Knock is retained as the fallback if in-house preference/unsubscribe work proves larger than estimated during Development; in that case the owner must create the Knock account plus a connected sender, and that path is recorded as a deviation.
 
-- **Specific provider: not yet named.** The `gravity_index` searches returned only Knock, so naming a direct sender from memory would violate the service-selection rule. The provider is chosen via a `gravity_index` search at the start of Development (criteria: free tier ≥ a few thousand emails/month, simple REST send, Workers-compatible, verified-sender/domain support). Candidates to evaluate then: Resend, Postmark, SendGrid — named here only as search targets, not as recommendations.
+- **Specific provider: Resend (selected).** A targeted `gravity_index` search (`d8a5e32b-d212-4724-8a4c-612f4f6366c8`) again returned only Knock (sponsored, connected-provider orchestrator), so the catalog was browsed directly (`browse` Email, `q=resend`) and full details fetched via `get_service` (slug `resend`). Resend fits the settled decision: single account, single credential (`RESEND_API_KEY`), simple authenticated HTTP send endpoint (`POST https://api.resend.com/emails`), free tier, Workers-compatible (fetch-based). Env vars: `RESEND_API_KEY` (and optional `RESEND_FROM`). The codebase already calls Resend for invite emails (`sendInviteEmail`), so no new dependency. Knock remains the fallback.
 - **Env var to provision (preview + production, separate):** a single `EMAIL_API_KEY` (plus, if the chosen provider requires it, a verified sender address/domain config). No `KNOCK_*` variables. Credential goes through `sites_set_secret` after the first deploy; never in the repo.
 - **In-app obligations this decision creates (now V5 Musts, not nice-to-haves):** opt-in per type in the HouseHolder UI, a signed-token unsubscribe link in every email that works without login, and a documented sender-verification step. These are added to §8/§10 traceability.
 
@@ -549,7 +549,7 @@ Base `/api`, JSON in/out, auth required, household context in path, writes requi
 
 ### 14.4 Open design decisions (V5) — updated
 
-1. **Direct sender vs. Knock** — settled in favour of a single direct sender (§14.1, D-V5-1 revised). Knock retained as fallback. Remaining: which direct provider, chosen via `gravity_index` at the start of Development (search `218d68e9-34a1-49d6-8475-9e90c683c21f` returned only Knock again, so a more targeted search or direct provider docs will be used).
+1. **Direct sender vs. Knock** — settled in favour of a single direct sender (§14.1, D-V5-1 revised). Knock retained as fallback. **Provider selected: Resend** (via `gravity_index` browse/get_service; search returned only Knock).
 2. **Hosted preference centre vs. in-app opt-in UI** — default to in-app (§14.6), Knock's hosted page as fallback.
 3. **`MaintenanceEntry.item` free text vs. catalogue** — default free text (§14.2).
 4. **Recurrence model** — `next_due_at` only; advance-by-copy, no scheduler (§14.2, consistent with §13.8).
