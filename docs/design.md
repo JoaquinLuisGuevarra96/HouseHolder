@@ -378,3 +378,108 @@ Autocannon/k6 are rejected: a new dependency for three unauthenticated GETs is n
 ### 13.9 Out of scope for V4 design
 
 Product features and endpoints; email/push notification delivery for product events (Resend stays as-is); dashboards or on-call rotation; multi-region checks; backup of the Worker code or secrets (both are reproducible from the repo and the owner's store).
+
+---
+
+## 14. V5 design — email, maintenance, and notification preferences (in progress, 2026-12-05)
+
+**Scope:** FR-050–FR-052 (maintenance log), FR-071 (email notifications, opt-in), and the reliability items carried from V4 (NFR-003 cold start, NFR-004 SSL-expiry, NFR-008 missed-backup retry, NVDA record). This section starts the Design phase for V5: provider research, data model, and competitive benchmarking. It adds no code. Implementation decisions that are still open are listed as such rather than resolved.
+
+### 14.1 Email provider research (FR-071)
+
+**Research method.** `gravity_index` search for "transactional email API with a free tier for a Cloudflare Workers app, single sender, opt-in notifications" (search id `b9692801-67df-4057-9070-399a97fd42f6`). A second search for a direct single-provider sender (`941fc73f-0ed9-40c7-a0a2-238bc9c7c262`) returned the same result.
+
+**What the index returned.** Both searches recommended **Knock** (`knock.app`) — free Developer plan, 10 000 messages/month, HTTP REST API, built-in preference management and unsubscribe handling. Knock is a notification *orchestration* layer, not a sender: email is delivered through a connected provider (SendGrid, Postmark or Twilio) that the owner must also create and configure inside Knock.
+
+#### Challenge to the Knock-over-direct-sender decision
+
+The original §14.1 picked Knock. Challenging it on the project's own lean principles (AGENTS.md §2) and on the V4 lesson that an un-drilled dependency is not evidence:
+
+1. **Two accounts, two failure surfaces.** Knock needs a connected sender, so V5 carries Knock *and* SendGrid/Postmark/Twilio — two sign-ups, two credential sets, two dashboards, and a failure mode where either side can be the cause of a missed email. For a single household that will never approach 10 000 messages/month, that is operational weight with no proportional benefit.
+2. **The "hard part" is smaller than it looks.** FR-071 needs opt-in per notification type and a working unsubscribe. That is one boolean column per `(user, type)` (already modelled in `NotificationPreference`, §14.2) plus one signed-token unsubscribe endpoint. That is a day of work, not a project, and it is the kind of logic that is safer to own (and test in the parity suite) than to outsource to a vendor workflow.
+3. **Vendor workflow lock-in.** Knock's value is its hosted preference centre and workflow editor. Using them means notification copy and routing live in a dashboard outside the repo, which breaks the project's "docs and code agree" discipline and makes the behaviour un-testable in `bun test`.
+4. **Unverified dependency.** Per V4, a configured provider is not evidence until its path is drilled. Knock + a connected sender is two paths to drill; a single direct sender is one.
+
+**Counter-argument considered (why Knock could still be right):** unsubscribe compliance (CAN-SPAM) and preference granularity are easy to get wrong, and Knock provides them out of the box. This is real, but it is outweighed here because (a) the volume and type count are tiny (~8 types, one household), (b) the logic is fully unit-testable in-house, and (c) the index did not surface any direct sender, so the comparison was never like-for-like — Knock won by default, not on merit.
+
+**Settled decision (D-V5-1, revised).** Use a **single direct transactional email sender** (one account, one credential set, one send path), with preference management and unsubscribe handled in application code against `NotificationPreference` and a signed-token unsubscribe endpoint. Knock is retained as the fallback if in-house preference/unsubscribe work proves larger than estimated during Development; in that case the owner must create the Knock account plus a connected sender, and that path is recorded as a deviation.
+
+- **Specific provider: not yet named.** The `gravity_index` searches returned only Knock, so naming a direct sender from memory would violate the service-selection rule. The provider is chosen via a `gravity_index` search at the start of Development (criteria: free tier ≥ a few thousand emails/month, simple REST send, Workers-compatible, verified-sender/domain support). Candidates to evaluate then: Resend, Postmark, SendGrid — named here only as search targets, not as recommendations.
+- **Env var to provision (preview + production, separate):** a single `EMAIL_API_KEY` (plus, if the chosen provider requires it, a verified sender address/domain config). No `KNOCK_*` variables. Credential goes through `sites_set_secret` after the first deploy; never in the repo.
+- **In-app obligations this decision creates (now V5 Musts, not nice-to-haves):** opt-in per type in the HouseHolder UI, a signed-token unsubscribe link in every email that works without login, and a documented sender-verification step. These are added to §8/§10 traceability.
+
+**Open items for Design→Development:**
+- Run the `gravity_index` search for a direct sender at the start of Development and record the chosen slug + search id.
+- Decide the unsubscribe token scheme (HMAC over `user_id + type + expiry` with a secret in the Workers runtime) and its expiry (suggest 90 days, renewable on each send).
+- Confirm the owner is willing to verify a sender domain (DKIM/SPF) on the chosen provider.
+
+### 14.2 Maintenance and notification-preference data model
+
+New tables, added through the existing `ensureSchema` `CREATE TABLE IF NOT EXISTS` mechanism (D1 on Workers, `bun:sqlite` locally), so no migration tooling is required and the parity suite keeps exercising both runtimes. All tables are household-scoped except `notification_preferences`, which is user-scoped.
+
+**MaintenanceEntry** (FR-050, FR-051)
+- `id INTEGER PRIMARY KEY AUTOINCREMENT`
+- `household_id TEXT NOT NULL` (FK → household, indexed)
+- `item TEXT NOT NULL` — free-text item name (e.g. "AC filter", "smoke detector battery")
+- `performed_at TEXT NOT NULL` — ISO date the service was done
+- `cost_cents INTEGER` nullable — amount in the household currency
+- `notes TEXT` nullable
+- `next_due_at TEXT` nullable — ISO date; drives FR-051 reminders
+- `provider_id INTEGER` nullable (FK → ServiceProvider)
+- `created_by TEXT NOT NULL` (auth `sub`)
+- `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL`
+- Index `(household_id, performed_at DESC)` for the list view; index `(household_id, next_due_at)` for due checks.
+
+**ServiceProvider** (FR-052, Should — cuttable)
+- `id INTEGER PRIMARY KEY AUTOINCREMENT`
+- `household_id TEXT NOT NULL`
+- `name TEXT NOT NULL`, `contact TEXT` nullable (phone/email), `notes TEXT` nullable
+- `created_by`, `created_at`, `updated_at`
+- Unique `(household_id, name)` (case-insensitive) to avoid duplicate providers.
+
+**MaintenanceAttachment** (FR-050, reusing the R2 path)
+- Mirrors `Receipt`: `id`, `household_id`, `entry_id` (FK → MaintenanceEntry), `r2_key`, `filename`, `content_type`, `size_bytes`, `uploaded_by`, `created_at`.
+- R2 key prefix `maintenance/` (distinct from `receipts/`) so the backup endpoint's `list()` can enumerate them and the object-retrieval guard can allow both prefixes. The `GET /api/backup/object` prefix allow-list must be extended from `receipts/` to `receipts/` + `maintenance/`.
+- Deletion of an entry cascades to its attachments (hard delete of rows + R2 objects) within the same handler, consistent with expense/receipt handling.
+
+**NotificationPreference** (FR-071)
+- `user_id TEXT NOT NULL`, `type TEXT NOT NULL`, `channel TEXT NOT NULL` (initially only `email`), `enabled INTEGER NOT NULL DEFAULT 0`, `updated_at TEXT NOT NULL`
+- PK `(user_id, type, channel)`.
+- In-app (FR-070) is always on and is not represented here; this table governs out-of-band channels only.
+- Notification types subject to opt-in: `task.assigned`, `expense.split`, `inventory.low_stock`, `inventory.expiry`, `reminder.due`, `bill.reminder`, `maintenance.due`, `invite.received`. New types added later default to opt-in off (safe default).
+
+**AuditLog** already exists and records membership/role/permission/settings changes; maintenance create/edit/delete and preference changes are audited through it (action strings `maintenance.create`, `maintenance.update`, `maintenance.delete`, `notificationpref.update`).
+
+**Household isolation.** Every maintenance query is scoped by `household_id` plus a membership check on the signed-in `sub`; the client never supplies a user id for authorization, consistent with §8. Attachments are additionally scoped by `entry_id` belonging to the same household.
+
+**Open items:**
+- Whether `MaintenanceEntry.item` stays free text or becomes a FK to an `Asset`/`MaintenanceItem` catalogue. Free text matches FR-050 ("item, date, cost, notes, attachments") and Loopkeep's "track anything, your way" pattern; a catalogue adds value but is out of V5 scope. Decision deferred to Development; default is free text.
+- Whether `next_due_at` on an entry is enough or whether a separate recurring schedule is needed. Default: `next_due_at` only; recurrence is created by advancing an entry (mirroring bills/events advance), which keeps the model small.
+
+### 14.3 Competitive benchmarking
+
+Sources: web search (2026-12-05) across family-organizer and home-maintenance round-ups. Comparable products and what HouseHolder can learn:
+
+| Product | Strength | Weakness / gap | Lesson for V5 |
+|---|---|---|---|
+| **Cozi** (family organizer) | Shared color-coded calendar, grocery lists, agenda emails, ICS-style calendar sync; free tier | No maintenance log, no appliance awareness, no structured service history; "blunt instrument" for upkeep | Reminders by email are table stakes and expected; HouseHolder's maintenance log is a genuine gap Cozi doesn't fill. ICS export (FR-043, deferred) is Cozi's strong suit — keep deferred until calendar work lands |
+| **OurHome** | Chores + points/rewards, family calendar, shopping list | Notifications capped on free tier (up to 5 per task paid); no maintenance | Gamification (FR-014) is a separate, later decision; notification caps are a UX risk — HouseHolder's opt-in is per type, not capped |
+| **Loopkeep** | Maintenance reminders + service log, "who did what", per-item cadence (days or miles), household sharing | Standalone app; no budget/inventory/calendar context | Validates the FR-050 log shape (item, date, cost, who) and the "Needs attention / Coming up" grouping; HouseHolder's advantage is keeping this next to tasks and budget |
+| **HomeZada** | Climate-aware maintenance schedules, home inventory, budgeting, insurance docs | Heavy, power-user oriented, paid premium | Climate-aware scheduling is out of V5 scope; keep cadence manual (user-set `next_due_at`) |
+| **OneHaus** | Maintenance as shared tasks with natural-language entry; recurring tasks rotate assignees | Newer, subscription | Treating maintenance as tasks is a plausible alternative to a dedicated log, but HouseHolder's dedicated log (FR-050) preserves cost and provider history that tasks don't carry |
+| **Homer / HomeBinder** | Appliance manuals, receipts, service-provider contacts, recall alerts | Manual entry, partner-gated (HomeBinder) | Service-provider contact book (FR-052) is validated by these; keep it as a Should, cuttable |
+| **DwellPulse / Dwellin** | Free tier, AI assistant, full home record | Subscription upsell | Not a direct competitor; confirms a free tier is expected in this space |
+
+**Positioning conclusion.** No mainstream family organizer (Cozi, OurHome) combines maintenance logging with budget, inventory and calendar in one household-scoped app with email reminders. The maintenance-only apps (Loopkeep, HomeZada) do the upkeep well but lack the household context. HouseHolder's V5 increment occupies the intersection: a maintenance log with cost and provider history, surfaced as reminders (in-app + opt-in email), next to the tasks and money the household already tracks. The differentiator is integration, not feature depth — so V5 should prefer a small, well-integrated log over a deep appliance catalogue.
+
+### 14.4 Open design decisions (V5)
+
+1. **Direct sender vs. Knock** — settled in favour of a single direct sender (§14.1, D-V5-1 revised). Knock retained as fallback only. Remaining: which direct provider, chosen via `gravity_index` at the start of Development.
+2. **Hosted preference centre vs. in-app opt-in UI** — hosted is faster to ship and keeps unsubscribe compliant by default; in-app keeps the user inside the product. Decision deferred to Development; default to in-app for consistency with the V3 UI, with Knock's hosted page as the fallback.
+3. **`MaintenanceEntry.item` free text vs. catalogue** — default free text (§14.2 open item).
+4. **Recurrence model** — `next_due_at` only; advance-by-copy (mirroring bills/events) rather than a scheduler. Consistent with the Workers no-cron constraint (§13.8).
+5. **Attachment prefix** — `maintenance/` added to the `GET /api/backup/object` allow-list alongside `receipts/`. Backup snapshot enumeration must list both prefixes.
+
+### 14.5 Out of scope for V5 design (unchanged)
+
+Framework migration; native/PWA apps; offline-first sync; multi-currency; i18n (NFR-010); ICS export (FR-043); push notifications (FR-072); gamification (FR-014); task comments/attachments (FR-015); barcode (FR-033); price history (FR-034); doc tag/search/link (FR-061/062); climate-aware scheduling; appliance catalogue; contractor marketplace. Marketing, onboarding, billing remain out.
