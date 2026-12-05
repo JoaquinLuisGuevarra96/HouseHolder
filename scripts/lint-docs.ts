@@ -30,6 +30,7 @@ const REQUIREMENT_DOCS = [
   "docs/requirements-v2.md",
   "docs/requirements-v3.md",
   "docs/requirements-v4.md",
+  "docs/requirements-v5.md",
 ];
 const SCAN_ROOTS = ["docs", "src", "public", "scripts", ".github"];
 const SCAN_FILES = ["README.md", "AGENTS.md", "TODO.md"];
