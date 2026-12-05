@@ -891,3 +891,43 @@ describe("worker recurrence advance retirement (FR-023, FR-042)", () => {
     expect(again.status).toBe(400);
   });
 });
+
+describe("worker backup endpoint (NFR-008)", () => {
+  const TOKEN = "worker-backup-token-0123456789";
+
+  test("serves a snapshot with the R2 inventory and stores it in R2", async () => {
+    await env.FILES.put("receipts/probe.txt", new Uint8Array([1, 2, 3]), {
+      httpMetadata: { contentType: "text/plain" },
+    });
+    const res = await worker.fetch(
+      new Request(`${ORIGIN}/api/backup`, { headers: { Authorization: `Bearer ${TOKEN}` } }),
+      { ...env, BACKUP_TOKEN: TOKEN },
+      proxy.ctx,
+    );
+    expect(res.status).toBe(200);
+    const snapshot = (await res.json()) as any;
+    expect(Object.keys(snapshot.tables)).toHaveLength(15);
+    // key + size are the restore invariants; contentType from a listing is best-effort
+    // (miniflare returns an empty httpMetadata in list(), real get() still has it).
+    expect(snapshot.r2.some((o: any) => o.key === "receipts/probe.txt" && o.size === 3)).toBe(true);
+    const obj = await worker.fetch(
+      new Request(`${ORIGIN}/api/backup/object?key=receipts%2Fprobe.txt`, { headers: { Authorization: `Bearer ${TOKEN}` } }),
+      { ...env, BACKUP_TOKEN: TOKEN },
+      proxy.ctx,
+    );
+    expect(obj.status).toBe(200);
+    expect(obj.headers.get("content-type")).toBe("text/plain");
+    expect([...new Uint8Array(await obj.arrayBuffer())]).toEqual([1, 2, 3]);
+
+    const stored = await env.FILES.list({ prefix: "backups/" });
+    expect(stored.objects.length).toBeGreaterThan(0);
+
+    await env.FILES.delete("receipts/probe.txt");
+    for (const obj of stored.objects) await env.FILES.delete(obj.key);
+  });
+
+  test("rejects a request without the token", async () => {
+    const res = await worker.fetch(new Request(`${ORIGIN}/api/backup`), { ...env, BACKUP_TOKEN: TOKEN }, proxy.ctx);
+    expect(res.status).toBe(401);
+  });
+});
