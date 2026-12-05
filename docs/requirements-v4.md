@@ -211,11 +211,66 @@ D6–D11 settle the mechanisms these decisions left open — health-check reuse,
 |---|---|---|
 | Requirements | **Done (2026-12-05)** | This document, including §0 and the full Phase 1 substep set |
 | Design | **Done (2026-12-05)** | `docs/design.md` §13: provider and alert channels, thresholds, health contract, backup transport/trigger/retention, restore drill, measurement harness, secrets, limits |
-| Development | **In progress (2026-12-05)** | Done: `scripts/measure.ts` and the production NFR-003 baseline; `FileStorage.list`, token-guarded `GET /api/backup` and `/api/backup/object`, `scripts/backup.ts`, `scripts/restore-drill.ts` (with `src/core/restore-drill.test.ts`), with `src/core/backup.test.ts`, the filesystem `list()` test and the worker R2 test. Remaining: monitor creation (owner action), alert-path record, production `BACKUP_TOKEN` secret + deploy |
-| Testing | Not started | Planned evidence in §10 |
-| Evaluation | Not started | Needs the restore drill and a measured p95 to have anything to evaluate |
-| Deployment | Unchanged since V2/V3 (production live 2026-12-04) | Monitoring and backup change operations, not the deployed app |
-| Monitoring | Not started | This version exists to start it |
+| Development | **Done (2026-12-05)** | `scripts/measure.ts` + production NFR-003 baseline and reduction attempts; `FileStorage.list`, token-guarded `GET /api/backup` and `/api/backup/object`, `scripts/backup.ts`, `scripts/restore-drill.ts` (with `src/core/restore-drill.test.ts`), `src/core/backup.test.ts`, filesystem `list()` test, worker R2 test; UptimeRobot monitors + alert path; production `BACKUP_TOKEN` secret + deploy |
+| Testing | **Done (2026-12-05)** | `DB_PATH=:memory: bun test` → 170 pass / 0 fail / 874 expect across 8 files (incl. `src/core/backup.test.ts`, `src/core/restore-drill.test.ts`, worker R2 test); `bun run test` → 106 pass / 0 fail / 550 expect across 6 files; restore drill passed (all 15 per-table counts matched; receipt byte length matched); alert-path drill passed (`shell` monitor Down at 18:55 GMT+8, email received, restored); NFR-003 before/after table in `docs/lifecycle.md` §3 |
+| Evaluation | **Done (2026-12-05)** | §12 below — verdict: **Complete with accepted deviations** |
+| Deployment | **Updated 2026-12-05** | Production live since 2026-12-04; monitoring (UptimeRobot, external) + backup endpoints + `BACKUP_TOKEN` secret deployed; auth-cache and cold-start fixes deployed (commits `1c3293a`, `20bd9a2`, `dbe692f`) |
+| Monitoring | **Started 2026-12-05** | Three UptimeRobot monitors (api-health, shell, styles), 5-min cadence, email alerts; self-hosted `scripts/monitor.ts` probe retained as fallback |
+
+---
+
+## 12. Evaluation (2026-12-05) — verdict: **Complete with accepted deviations**
+
+Phase 5 of `AGENTS.md` §12.1: exit-criteria check, coverage audit, metric review, SWOT of the increment, lessons learned, and accepted deviations with an owner and a target version. V4 is the first version whose scope is operational quality rather than product surface; the verdict therefore turns on measured numbers, not on feature completeness.
+
+### 12.1 Requirement outcomes
+
+| Requirement | Verdict | Evidence (2026-12-05; production origin `https://householder-kjkgic.freebuff.site`; Chromium; signed-in owner browser session where noted) |
+|---|---|---|
+| NFR-004 Availability (99.5% monthly) | **Met (observable)** | Three UptimeRobot Free monitors — `api-health` (ID 804919418, keyword `"ok":true` on `/api/health`), `shell` (ID 804919427, keyword `HouseHolder` on `/`), `styles` (ID 804919431, HTTP 200 on `/styles.css`) — 5-minute interval, email alerts to the owner. Alert path verified 2026-12-05: the `shell` monitor was deliberately failed (keyword set to `ALERT_TEST_NO_MATCH`), went Down at 18:55 GMT+8, and the down-alert email was received; the monitor was restored to `HouseHolder` afterwards. Availability is computed from the provider's check history (3-month retention). SSL-expiry monitoring is paid-only and is recorded as an accepted gap, not as coverage (see §12.3). |
+| NFR-008 Backup/restore (daily automated) | **Met** | Token-guarded `GET /api/backup` (bearer `BACKUP_TOKEN`, fails closed when unset) returns all 15 tables plus an R2 receipt inventory and write-throughs to R2 `backups/`, pruning to the newest 7; daily OS-scheduled `scripts/backup.ts` keeps a parallel local 7-day copy. Restore drill 2026-12-05 against `backups/householder-2026-12-05.json` (households=2, memberships=2, categories=12, receipts=1, 11 further tables at 0): all 15 per-table counts matched; the receipt object `receipts/drill.png` was fetched through `GET /api/backup/object` and its byte length matched (expected 7, actual 7). Result: DRILL PASSED; scratch database removed. The seeded test receipt and its expense were cleaned up and the snapshot re-taken with 0 receipts. Days missed because the trigger host was offline are recorded as gaps. |
+| NFR-003 Performance (API p95 <500 ms) | **Met for the measured targets (with the platform caveat below)** | Unauthenticated harness (`scripts/measure.ts`, 50 sequential samples, cold sample first after ≥10 min idle): cold start **8 990 ms → 336.1 ms** (HTTP 200) after batching the `ensureSchema` DDL into one D1 round trip (commit `dbe692f`); warm p95 `/` **50.4 → 54.5 ms**, `/api/health` **290.7 → 263.9 ms**, `/styles.css` **30.6 → 33.9 ms**, 0 errors. Authenticated household-read (`/api/households`, 5 warm-ups + 50 fetches, client-measured end-to-end): before cold **2 608.4 ms**, p50 **928.2 ms**, p95 **1 345.2 ms**; after the per-isolate auth cache (commits `1c3293a`, `20bd9a2`) p50 **274.0 ms**, p95 **320.9 ms**, max **499.1 ms**, 0 errors — inside the 500 ms target. Server-Timing on the same run: `auth` p95 **0.0 ms** (JWKS/OIDC discovery cached per isolate), `db` p95 **243.0 ms**, `total` p95 **243.0 ms**. The intermediate reduction attempt (skip `ensureDefaultHousehold` on `GET /api/households`, commit `bac334a`) produced no improvement (p95 +46.7 ms) and is recorded as a rejected attempt, not a regression. **Caveat (accepted deviation, carried):** the authenticated p95 of 320.9 ms is a single-owner, warmed, sequential measurement against production; it does not cover multi-household or cold-isolate paths, and the V2 figure of ≈0.6 s for real queries is not contradicted by the unauthenticated `/api/health` probe (a `SELECT 1`). The D1/auth platform floor for cold isolates remains ≈9.8 s and is recorded, not hidden. |
+| NVDA production session (V3 §5.2) | **Not run — carried deviation** | The procedure and record block live in `requirements-v3.md` §5.2. The agent cannot operate NVDA or capture its speech; a human tester must run the 10-step script and record date, tester, NVDA and browser versions, and pass/fail per step. V4 cannot close this item by itself. See §12.3 deviation 2. |
+| NFR-001 Security / NFR-002 Privacy | **Met** | Existing isolation and foreign-origin suites stay green (170 pass / 0 fail); no credentials in the repository; monitoring and backup providers scoped to the export only; `BACKUP_TOKEN` stored in the Sites secret store and read from `env`, never logged. `bun run lint:docs` passes (51 IDs, 761 references). |
+
+### 12.2 Testing evidence (V4)
+
+- `DB_PATH=:memory: bun test` → **170 pass / 0 fail / 874 expect** across 8 files (incl. `src/core/backup.test.ts`, `src/core/restore-drill.test.ts`, the filesystem `list()` test and the worker R2 test).
+- `bun run test` (CI script) → **106 pass / 0 fail / 550 expect** across 6 files.
+- `bun run lint:docs` → 51 requirement IDs, 761 references across 37 files — OK.
+- CI on `main` is green (workflow `CI`: jobs `lint` and `test` both success; `rules-check` success) as of merge `bf7ddaa`.
+- Restore drill: DRILL PASSED (all 15 per-table counts matched; receipt byte length matched).
+- Alert-path drill: `shell` monitor Down at 18:55 GMT+8, down-alert email received, monitor restored.
+- NFR-003 before/after table and the Server-Timing breakdown recorded in `docs/lifecycle.md` §3.
+
+### 12.3 Accepted deviations
+
+| # | Deviation | Severity | Owner | Target |
+|---|---|---|---|---|
+| 1 | SSL-expiry monitoring is paid-only on UptimeRobot Free; the three monitors cover HTTP/keyword health but not certificate expiry. | low | Joaquin | V5 (or a free cert-expiry check added later) |
+| 2 | Manual NVDA production session not run — needs a human with NVDA at the machine. Carried from V3 §5.2 and re-accepted in V4. | medium | Joaquin | V5 if still unrun; no later than the next release that touches the UI |
+| 3 | NFR-003 cold-isolate floor ≈9.8 s remains; the measured p95 improvements apply to warmed isolates only. The unauthenticated cold start dropped to 336 ms, but authenticated cold starts were not re-measured after the auth-cache change. | medium | Joaquin | V5 (cold-start bundle/import reduction; D1 read replication) |
+| 4 | NFR-003 numbers are single-account, sequential, warmed measurements; multi-household and concurrent-load behaviour is not characterised. | low | Joaquin | V5 (load harness) |
+| 5 | Backup runs only when the trigger host is online; missed days are recorded as gaps, not retried. No `cron` support exists in the Sites deploy manifest. | low | Joaquin | V5 (external cron or a Worker cron if the platform adds it) |
+
+### 12.4 SWOT of the increment
+
+- **Strengths:** every Must produced a recorded number or a recorded drill, so V4's output is auditable instead of aspirational; the auth-cache change moved authenticated p95 inside the target without touching the data layer; the cold-start fix is a single D1 round trip; monitoring and backup are external procedures, so they add no runtime risk to the app; the restore drill proved the export is restorable, not just present.
+- **Weaknesses:** the NVDA session is still unrun and is the one item V4 could not close by itself; the NFR-003 numbers are single-account and warmed; the monitoring provider is a new third-party dependency (UptimeRobot Free) with a 50-monitor ceiling and paid SSL checks; the backup trigger depends on a host being online.
+- **Opportunities:** the measurement harness (`scripts/measure.ts`) and Server-Timing instrumentation give every future version a comparable p95; the per-isolate auth cache pattern is reusable; the restore drill procedure can be re-run before any risky migration; the three-monitor setup is a template for V5 features.
+- **Threats:** alert fatigue if thresholds are guessed rather than measured (mitigated by 5-minute checks and 2-consecutive-failure alerting); a backup that is never restored is not a backup (mitigated by the drill being a Must); optimising latency by caching could reintroduce the V2 invalidation bugs (mitigated: no read cache was added; only auth-instance and schema-DDL work).
+
+### 12.5 Lessons learned
+
+- Three versions of deferral without measurement was the actual defect; fixing it required only a harness and a disciplined before/after table, not a rewrite.
+- The profiling pass (Server-Timing) was decisive: it showed `auth.getUser()` at ~63% of server time, which redirected effort from D1 query work to auth-instance caching and produced the in-target result.
+- The first reduction attempt (skip `ensureDefaultHousehold`) produced no improvement and was recorded as rejected rather than hidden; reporting the null result prevented a misleading "optimisation" commit.
+- External procedures (monitoring, backup) can satisfy NFRs without architecture changes, but they only count once they are drilled or verified — a configured monitor is not evidence until its alert path is tested.
+- The CI failure that started this session (YAML `:` in an unquoted `run:` value, plus a gitignored `AGENTS.md` crashing doc-lint) was a reminder that operational tooling is part of the product: it was fixed in two PRs and the gate is now green.
+
+### 12.6 Hand-off to V5
+
+V5 Requirements opens with a §0 Predecessor gate citing this section. Candidate scope: the NVDA session record once a human runs it, the carried deviations above (cold-isolate floor, multi-account characterisation, SSL-expiry monitoring, missed-backup retry), and product scope (maintenance log FR-050–FR-052, email notifications FR-071, ICS export FR-043 are the strongest candidates by household value). V4 is closed as of 2026-12-05 with the deviations in §12.3.
 
 ---
 
