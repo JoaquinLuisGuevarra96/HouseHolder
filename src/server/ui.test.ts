@@ -174,6 +174,13 @@ describe("accessibility wiring (NFR-013)", () => {
       expect(appJs).toContain(type);
     }
   });
+
+  test("a required date field declares aria-required, not native invalid state", () => {
+    const start = lineWith('id="calStart"');
+    expect(start).toContain('aria-required="true"');
+    expect(start).not.toMatch(/\srequired[\s/>]/);
+    expect(appJs).toContain('if (!calStart.value) { setFieldError(calStart, "Start date is required."); calStart.focus(); return; }');
+  });
 });
 
 describe("responsive layout (NFR-012)", () => {
