@@ -12,7 +12,7 @@
 |---|---|---|---|---|---|---|---|
 | V1 — tasks + households | ✅ `requirements.md` v0.1 + §0 release record | ✅ `design.md` v0.2 | ✅ | ✅ | ✅ §9, recorded 2026-12-05 | ✅ preview 2026-12-02; no monitoring | **Closed** — complete with accepted deviations |
 | V2 — modules, receipts, notifications | ✅ `requirements-v2.md` v2.0 + §0 gate | ✅ `design.md` v0.3 | ✅ | ✅ | ✅ §9, recorded 2026-12-05 | ✅ preview 2026-12-03, production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
-| V3 — consumer-grade UI | ✅ `requirements-v3.md` v3.0 + §0 gate | ✅ `design.md` §12 locked | ✅ planned increments | 🔄 partial | ⏳ not started | ✅ preview + production 2026-12-04; monitoring not started | **Open** |
+| V3 — consumer-grade UI | ✅ `requirements-v3.md` v3.0 + §0 gate | ✅ `design.md` §12 locked | ✅ planned increments + post-close a11y fixes | ✅ 151 pass / 0 fail / 794 expect; 320/375/1440 px; authenticated a11y-tree pass; NVDA production session pending a human run | ✅ §5, recorded 2026-12-05 | ✅ preview + production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
 
 ## 2. Version gates
 
@@ -20,7 +20,7 @@
 |---|---|---|---|
 | V1 Evaluation → V2 Requirements | Recorded 2026-12-05 | `requirements.md` §9 → `requirements-v2.md` §0 | Retroactive: the V2 requirements were drafted 2026-12-02 from V1 close-out evidence, before §12.1 required the gate. |
 | V2 Evaluation → V3 Requirements | Recorded 2026-12-05 | `requirements-v2.md` §9 → `requirements-v3.md` §0 | Retroactive: the V3 requirements were drafted 2026-12-04. |
-| V3 Evaluation → V4 Requirements | Pending | — | V4 requirements must cite the V3 verdict. V3 must not be called complete first. |
+| V3 Evaluation → V4 Requirements | Verdict recorded 2026-12-05; V4 requirements not yet drafted | `requirements-v3.md` §5 → (V4 §0) | V4 must cite the verdict and carries deviation 3 and the pending NVDA session from `requirements-v3.md` §5.3. |
 
 ## 3. Open deficits (carried, not dropped)
 
@@ -28,13 +28,16 @@
 - NFR-004 uptime monitoring: no monitor configured for any version.
 - NFR-008 backup/restore: no restore drill performed.
 - NFR-010 i18n: Won't for V1/V2; strings are not externalized.
-- V3 Testing: 375 px visual check of the newest nav/validation increment; authenticated real-data screen-reader pass.
+- V4 target from the V3 evaluation (`requirements-v3.md` §5.3): deviation 3 — an empty required `datetime-local` is exposed as invalid before interaction.
+- Deviations 1, 2 and 4 (raw notification copy and id-based row names, missing `main` landmark, 30 px nav targets with a visible native scrollbar) were fixed on 2026-12-05; `requirements-v3.md` §5.3.
+- Manual NVDA production session: one-off procedure and record block in `requirements-v3.md` §5.2; **not yet run** — it needs a human with NVDA at the machine.
+- V3 Testing items are closed: the 375 px recheck (nav + validation increment) and the authenticated real-data screen-reader pass are recorded in `requirements-v3.md` §5.2.
 
 ## 4. Release records
 
 - **V1:** `docs/requirements.md` §0 (release record and Definition of Done) and §9 (evaluation, accepted deviations). Deployment and smoke evidence in the `TODO.md` post-work notes for 2026-12-02 to 2026-12-04.
 - **V2:** `docs/requirements-v2.md` §0 (predecessor gate) and §9 (per-requirement evaluation, defects fixed, hand-over findings).
-- **V3:** `docs/requirements-v3.md` §4 (phase status and process assessment). No verdict yet.
+- **V3:** `docs/requirements-v3.md` §4 (phase status, process assessment) and §5 (verdict "complete with accepted deviations", deviations targeted at V4). Testing evidence 2026-12-05: `DB_PATH=:memory: bun test` → 151 pass / 0 fail / 794 expect across 6 files; 375 px recheck and authenticated accessibility-tree pass in §5.2; post-close fixes for deviations 1, 2 and 4 in §5.3 with the NVDA production session pending a human run.
 
 ## 5. Keeping this ledger current
 

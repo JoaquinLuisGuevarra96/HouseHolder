@@ -4,7 +4,7 @@
 
 # HouseHolder — Requirements Traceability Matrix (v0.2, V2)
 
-**Source:** `docs/requirements-v2.md` (V2, §9), `docs/requirements-v3.md` (V3), `docs/requirements.md` (v0.1, §9). **Status (2026-12-05):** V1 closed (complete with accepted deviations); V2 closed (same verdict); V3 in progress (Testing partial, Evaluation not started). V3 NFRs are NFR-011–014 after the 2026-12-05 renumbering (they were drafted as NFR-007–010, which collided with the data-export/backup/audit/i18n IDs).
+**Source:** `docs/requirements-v2.md` (V2, §9), `docs/requirements-v3.md` (V3), `docs/requirements.md` (v0.1, §9). **Status (2026-12-05):** V1 closed (complete with accepted deviations); V2 closed (same verdict); V3 closed 2026-12-05 (complete with accepted deviations, `docs/requirements-v3.md` §5). V3 NFRs are NFR-011–014 after the 2026-12-05 renumbering (they were drafted as NFR-007–010, which collided with the data-export/backup/audit/i18n IDs).
 
 Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e tags in brackets).
 
@@ -143,19 +143,19 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 | NFR-008 | Unverified (accepted) | no restore drill performed |
 | NFR-009 | Covered | audit_log writes on membership/role/invite/settings plus expense and settlement changes |
 | NFR-010 | Deferred (Won't) | i18n not externalized |
-| NFR-011…014 | Partial | V3 theming/responsive/a11y/perf evidence in "V3 coverage" below; evaluation pending |
+| NFR-011…014 | Covered | V3 theming/responsive/a11y/perf evidence in "V3 coverage" below; verdict and deviations in `docs/requirements-v3.md` §5 |
 
 ---
 
 **Tier scope (mission "Do tier 1 and 2"):** Tier 1 = FR-070 (in-app notifications); Tier 2 = FR-023 (recurring bills). Both implemented and tested 2026-12-03.
 
-**Coverage note (2026-12-05):** 51 FR/NFR IDs mapped (37 FR + 14 NFR). V1 in scope and closed: household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope and closed: FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. V3 in progress: NFR-011–NFR-014. Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072 and NFR-010. Automated evidence: `DB_PATH=:memory: bun test` → 134 pass / 0 fail / 722 expect across 5 files (2026-12-05).
+**Coverage note (2026-12-05):** 51 FR/NFR IDs mapped (37 FR + 14 NFR). V1 in scope and closed: household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope and closed: FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. V3 closed 2026-12-05: NFR-011–NFR-014 (verdict and deviations in `docs/requirements-v3.md` §5). Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072 and NFR-010. Automated evidence: `DB_PATH=:memory: bun test` → 151 pass / 0 fail / 794 expect across 6 files (2026-12-05).
 
-## V3 coverage (in progress)
+## V3 coverage
 
 | Req | Evidence | Status |
 |---|---|---|
 | NFR-011 | persisted `hh-theme` toggle and `data-theme`; head script prevents FOUC; manual light/dark check; automated token parity and persistence checks in `src/server/ui.test.ts` | Verified |
-| NFR-012 | 375 px no-overflow check (before the newest nav/validation increment); mobile section nav + scroll-spy; automated viewport, overflow-guard and nav-target checks in `src/server/ui.test.ts` | Partial — recheck 375 px |
-| NFR-013 | impeccable 0 findings (desktop + 390×844, signed-out and unhidden authenticated); contrast muted 5.57/7.49, error 4.58/6.67, links 8.99/7.75; labels/aria-live/aria-describedby; keyboard order; automated contrast (13 token pairs per theme), role/live-region, accessible-name and tabindex checks in `src/server/ui.test.ts` | Partial — real-data screen-reader pass pending |
+| NFR-012 | 375 px no-overflow check, re-run 2026-12-05 after the nav/validation increment; mobile section nav + scroll-spy; automated viewport, overflow-guard and nav-target checks in `src/server/ui.test.ts` | Verified — 375 px recheck 2026-12-05, plus 320 px and 1440 px (`requirements-v3.md` §5.2) |
+| NFR-013 | impeccable 0 findings (desktop + 390×844, signed-out and unhidden authenticated); contrast muted 5.57/7.49, error 4.58/6.67, links 8.99/7.75; labels/aria-live/aria-describedby; keyboard order; `main` landmark, 44 px target token and human notification copy (post-close fixes 2026-12-05); automated contrast (13 token pairs per theme), role/live-region, accessible-name, landmark, notification-copy and target-size checks in `src/server/ui.test.ts` | Verified with deviation 3 — authenticated real-data pass 2026-12-05; manual NVDA production session pending a human run (`requirements-v3.md` §5.2) |
 | NFR-014 | CSS-only theming; no framework or build step; `app.js` stays vanilla; automated check that the page loads no external script in `src/server/ui.test.ts` | Verified |
