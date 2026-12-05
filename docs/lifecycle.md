@@ -14,6 +14,7 @@
 | V2 — modules, receipts, notifications | ✅ `requirements-v2.md` v2.0 + §0 gate | ✅ `design.md` v0.3 | ✅ | ✅ | ✅ §9, recorded 2026-12-05 | ✅ preview 2026-12-03, production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
 | V3 — consumer-grade UI | ✅ `requirements-v3.md` v3.0 + §0 gate | ✅ `design.md` §12 locked | ✅ planned increments + post-close a11y fixes | ✅ 152 pass / 0 fail / 797 expect; 320/375/1440 px; authenticated a11y-tree pass; NVDA production session pending a human run | ✅ §5, recorded 2026-12-05 | ✅ preview + production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
 | V4 — operational hardening | ✅ `requirements-v4.md` v4.0 + §0 gate, full Phase 1 substep set | ✅ `design.md` §13 locked (provider, thresholds, backup + drill, measure harness) | ✅ measure harness + baseline; reduction attempts recorded (auth cache, cold-start batched DDL); backup endpoints + `scripts/backup.ts` + `scripts/restore-drill.ts`; UptimeRobot monitors + alert path verified | ✅ 170 pass / 0 fail / 874 expect (8 files); restore drill passed; alert-path drill passed; NFR-003 before/after table | ✅ §12, recorded 2026-12-05 — complete with accepted deviations | ✅ production live 2026-12-04; monitoring + backup + auth-cache + cold-start fixes deployed 2026-12-05 | **Closed — complete with accepted deviations** |
+| V5 — first product increment + reliability close-out | ✅ `requirements-v5.md` v5.0 + §0 gate, full Phase 1 substep set | ⏳ not started | ⏳ not started | ⏳ not started | ⏳ not started | ⏳ not started | **In progress — Requirements** |
 
 ## 2. Version gates
 
@@ -22,7 +23,7 @@
 | V1 Evaluation → V2 Requirements | Recorded 2026-12-05 | `requirements.md` §9 → `requirements-v2.md` §0 | Retroactive: the V2 requirements were drafted 2026-12-02 from V1 close-out evidence, before §12.1 required the gate. |
 | V2 Evaluation → V3 Requirements | Recorded 2026-12-05 | `requirements-v2.md` §9 → `requirements-v3.md` §0 | Retroactive: the V3 requirements were drafted 2026-12-04. |
 | V3 Evaluation → V4 Requirements | Recorded 2026-12-05, before V4 design | `requirements-v3.md` §5 → `requirements-v4.md` §0 | V4 cites the verdict: scope is the carried deficits (NFR-003, NFR-004, NFR-008) plus the pending NVDA session; product features are deferred to V5. |
-| V4 Evaluation → V5 Requirements | Recorded 2026-12-05 | `requirements-v4.md` §12 → (V5 not yet opened) | V4 closed as complete with accepted deviations (§12.3); V5 opens with product scope and the carried deviations (cold-isolate floor, multi-account characterisation, SSL-expiry monitoring, missed-backup retry, NVDA session). |
+| V4 Evaluation → V5 Requirements | Recorded 2026-12-05 | `requirements-v4.md` §12 → `requirements-v5.md` §0 | V4 closed as complete with accepted deviations (§12.3); V5 opened 2026-12-05 with product scope (FR-071 email, FR-050–FR-052 maintenance) plus the carried deviations (cold-isolate floor, multi-account characterisation, SSL-expiry monitoring, missed-backup retry, NVDA session). |
 
 ## 3. Open deficits (carried, not dropped)
 
