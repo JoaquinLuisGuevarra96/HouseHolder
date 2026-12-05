@@ -200,11 +200,11 @@
             if (r === m.role) o.selected = true;
             roleSelect.append(o);
           }
-          roleSelect.addEventListener("change", () => changeRole(m.user_id, roleSelect.value));
+          roleSelect.addEventListener("change", () => changeRole(m.user_id, roleSelect.value, roleSelect));
           const removeBtn = document.createElement("button");
           removeBtn.type = "button";
           removeBtn.textContent = "Remove";
-          removeBtn.addEventListener("click", () => removeMember(m.user_id));
+          removeBtn.addEventListener("click", () => removeMember(m.user_id, removeBtn));
           actionsTd.append(roleSelect, removeBtn);
         }
         tr.append(nameTd, roleTd, actionsTd);
@@ -232,8 +232,9 @@
       settingsSection.hidden = !HID || !isOwner();
     }
 
-    async function changeRole(userId, role) {
+    async function changeRole(userId, role, select) {
       status.textContent = "";
+      if (select) select.disabled = true;
       try {
         const res = await fetch(`/api/households/${HID}/members/${encodeURIComponent(userId)}`, {
           method: "PATCH",
@@ -249,26 +250,30 @@
       } catch {
         status.textContent = "Failed to change role.";
         status.className = "error";
+      } finally {
+        if (select) select.disabled = false;
       }
     }
 
-    async function removeMember(userId) {
+    async function removeMember(userId, btn) {
       if (!confirm(`Remove ${labelFor(userId)}?`)) return;
       status.textContent = "";
-      try {
-        const res = await fetch(`/api/households/${HID}/members/${encodeURIComponent(userId)}`, {
-          method: "DELETE",
-        });
-        if (!res.ok) {
+      await withLoading(btn, "Removing…", async () => {
+        try {
+          const res = await fetch(`/api/households/${HID}/members/${encodeURIComponent(userId)}`, {
+            method: "DELETE",
+          });
+          if (!res.ok) {
+            status.textContent = "Failed to remove member.";
+            status.className = "error";
+            return;
+          }
+          await loadMembers();
+        } catch {
           status.textContent = "Failed to remove member.";
           status.className = "error";
-          return;
         }
-        await loadMembers();
-      } catch {
-        status.textContent = "Failed to remove member.";
-        status.className = "error";
-      }
+      });
     }
 
     async function createHousehold() {
@@ -762,7 +767,7 @@
         del.className = "editBtn";
         del.textContent = "Delete";
         del.setAttribute("aria-label", `Delete expense ${e.id}`);
-        del.addEventListener("click", () => deleteExpense(e.id));
+        del.addEventListener("click", () => deleteExpense(e.id, del));
         if (e.recurrence && e.recurrence !== "none") {
           const adv = document.createElement("button");
           adv.type = "button";
@@ -770,9 +775,11 @@
           adv.textContent = "Next";
           adv.setAttribute("aria-label", `Advance expense ${e.id}`);
           adv.addEventListener("click", async () => {
-            const res = await fetch(`/api/households/${HID}/expenses/${e.id}/advance`, { method: "POST", headers: { Origin: window.location.origin } });
-            if (!res.ok) { budgetStatus.textContent = "Failed to advance expense."; budgetStatus.className = "error"; return; }
-            loadBudget();
+            await withLoading(adv, "Advancing…", async () => {
+              const res = await fetch(`/api/households/${HID}/expenses/${e.id}/advance`, { method: "POST", headers: { Origin: window.location.origin } });
+              if (!res.ok) { budgetStatus.textContent = "Failed to advance expense."; budgetStatus.className = "error"; return; }
+              loadBudget();
+            });
           });
           li.append(adv);
         }
@@ -791,13 +798,15 @@
           delReceipt.textContent = "Delete receipt";
           delReceipt.setAttribute("aria-label", `Delete receipt ${r.id || ""}`);
           delReceipt.addEventListener("click", async () => {
-            const res = await fetch(`/api/households/${HID}/receipts/${r.id}`, { method: "DELETE" });
-            if (!res.ok) {
-              receiptStatus.textContent = "Failed to delete receipt.";
-              receiptStatus.className = "error";
-              return;
-            }
-            loadBudget();
+            await withLoading(delReceipt, "Removing…", async () => {
+              const res = await fetch(`/api/households/${HID}/receipts/${r.id}`, { method: "DELETE" });
+              if (!res.ok) {
+                receiptStatus.textContent = "Failed to delete receipt.";
+                receiptStatus.className = "error";
+                return;
+              }
+              loadBudget();
+            });
           });
           li.append(link, delReceipt);
         }
@@ -906,7 +915,7 @@
           del.className = "editBtn";
           del.textContent = "Remove";
           del.setAttribute("aria-label", `Remove ${l.category} limit`);
-          del.addEventListener("click", () => deleteLimit(l.id));
+          del.addEventListener("click", () => deleteLimit(l.id, del));
           li.append(del);
         }
         limitList.append(li);
@@ -1055,9 +1064,11 @@
         del.setAttribute("aria-label", `Delete ${ev.title}`);
         del.addEventListener("click", async () => {
           if (!confirm(`Delete ${ev.title}?`)) return;
-          const res = await fetch(`/api/households/${HID}/calendar/${ev.id}`, { method: "DELETE" });
-          if (!res.ok) { calendarStatus.textContent = "Failed to delete event."; calendarStatus.className = "error"; return; }
-          loadCalendar();
+          await withLoading(del, "Removing…", async () => {
+            const res = await fetch(`/api/households/${HID}/calendar/${ev.id}`, { method: "DELETE" });
+            if (!res.ok) { calendarStatus.textContent = "Failed to delete event."; calendarStatus.className = "error"; return; }
+            loadCalendar();
+          });
         });
         if (ev.recurrence) {
           const adv = document.createElement("button");
@@ -1066,9 +1077,11 @@
           adv.textContent = "Next";
           adv.setAttribute("aria-label", `Advance ${ev.title}`);
           adv.addEventListener("click", async () => {
-            const res = await fetch(`/api/households/${HID}/calendar/${ev.id}/advance`, { method: "POST", headers: { Origin: window.location.origin } });
-            if (!res.ok) { calendarStatus.textContent = "Failed to advance event."; calendarStatus.className = "error"; return; }
-            loadCalendar();
+            await withLoading(adv, "Advancing…", async () => {
+              const res = await fetch(`/api/households/${HID}/calendar/${ev.id}/advance`, { method: "POST", headers: { Origin: window.location.origin } });
+              if (!res.ok) { calendarStatus.textContent = "Failed to advance event."; calendarStatus.className = "error"; return; }
+              loadCalendar();
+            });
           });
           li.append(name, meta, adv, del);
         } else {
@@ -1172,6 +1185,9 @@
     invName.addEventListener("input", () => clearFieldError(invName));
     invQty.addEventListener("input", () => clearFieldError(invQty));
     invUnit.addEventListener("input", () => clearFieldError(invUnit));
+    invName.addEventListener("blur", () => { if (!invName.value.trim()) setFieldError(invName, "Name is required."); });
+    invQty.addEventListener("blur", () => { if (!invQty.value) setFieldError(invQty, "Quantity is required."); });
+    invUnit.addEventListener("blur", () => { if (!invUnit.value.trim()) setFieldError(invUnit, "Unit is required."); });
     inventoryForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const name = invName.value.trim();
@@ -1216,6 +1232,8 @@
 
     calTitle.addEventListener("input", () => clearFieldError(calTitle));
     calStart.addEventListener("input", () => clearFieldError(calStart));
+    calTitle.addEventListener("blur", () => { if (!calTitle.value.trim()) setFieldError(calTitle, "Title is required."); });
+    calStart.addEventListener("blur", () => { if (!calStart.value) setFieldError(calStart, "Start date is required."); });
     calendarForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const title = calTitle.value.trim();
@@ -1270,35 +1288,39 @@
     notifReadAllBtn.addEventListener("click", async () => {
       notificationStatus.textContent = "";
       notificationStatus.className = "muted";
-      try {
-        await fetch("/api/notifications/read-all", { method: "POST", headers: { Origin: window.location.origin } });
-        loadNotifications();
-      } catch {
-        notificationStatus.textContent = "Failed to mark all read.";
-        notificationStatus.className = "error";
-      }
+      await withLoading(notifReadAllBtn, "Marking…", async () => {
+        try {
+          await fetch("/api/notifications/read-all", { method: "POST", headers: { Origin: window.location.origin } });
+          loadNotifications();
+        } catch {
+          notificationStatus.textContent = "Failed to mark all read.";
+          notificationStatus.className = "error";
+        }
+      });
     });
 
     seedLowStockBtn.addEventListener("click", async () => {
       inventoryStatus.textContent = "";
       inventoryStatus.className = "muted";
-      try {
-        const res = await fetch(`/api/households/${HID}/shopping-list`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ from_low_stock: true }),
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          inventoryStatus.textContent = data?.error?.message || "Failed to seed list.";
+      await withLoading(seedLowStockBtn, "Adding…", async () => {
+        try {
+          const res = await fetch(`/api/households/${HID}/shopping-list`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ from_low_stock: true }),
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            inventoryStatus.textContent = data?.error?.message || "Failed to seed list.";
+            inventoryStatus.className = "error";
+            return;
+          }
+          loadInventory();
+        } catch {
+          inventoryStatus.textContent = "Failed to seed list.";
           inventoryStatus.className = "error";
-          return;
         }
-        loadInventory();
-      } catch {
-        inventoryStatus.textContent = "Failed to seed list.";
-        inventoryStatus.className = "error";
-      }
+      });
     });
 
     function shiftMonth(delta) {
@@ -1307,15 +1329,17 @@
       loadBudget();
     }
 
-    async function deleteLimit(id) {
+    async function deleteLimit(id, btn) {
       if (!confirm("Remove this budget limit?")) return;
-      const res = await fetch(`/api/households/${HID}/budgets/${id}`, { method: "DELETE" });
-      if (!res.ok) {
-        budgetStatus.textContent = "Failed to remove limit.";
-        budgetStatus.className = "error";
-        return;
-      }
-      loadBudget();
+      await withLoading(btn, "Removing…", async () => {
+        const res = await fetch(`/api/households/${HID}/budgets/${id}`, { method: "DELETE" });
+        if (!res.ok) {
+          budgetStatus.textContent = "Failed to remove limit.";
+          budgetStatus.className = "error";
+          return;
+        }
+        loadBudget();
+      });
     }
 
     function renderSettlements(settlements) {
@@ -1339,22 +1363,24 @@
           del.className = "editBtn";
           del.textContent = "Remove";
           del.setAttribute("aria-label", `Remove payment ${s.id}`);
-          del.addEventListener("click", () => deleteSettlement(s.id));
+          del.addEventListener("click", () => deleteSettlement(s.id, del));
           li.append(del);
         }
         settlementList.append(li);
       }
     }
 
-    async function deleteSettlement(id) {
+    async function deleteSettlement(id, btn) {
       if (!confirm("Remove this payment?")) return;
-      const res = await fetch(`/api/households/${HID}/settlements/${id}`, { method: "DELETE" });
-      if (!res.ok) {
-        budgetStatus.textContent = "Failed to remove payment.";
-        budgetStatus.className = "error";
-        return;
-      }
-      loadBudget();
+      await withLoading(btn, "Removing…", async () => {
+        const res = await fetch(`/api/households/${HID}/settlements/${id}`, { method: "DELETE" });
+        if (!res.ok) {
+          budgetStatus.textContent = "Failed to remove payment.";
+          budgetStatus.className = "error";
+          return;
+        }
+        loadBudget();
+      });
     }
 
     settleAmount.addEventListener("input", () => clearFieldError(settleAmount));
@@ -1407,6 +1433,9 @@
     monthPrev.addEventListener("click", () => shiftMonth(-1));
     monthNext.addEventListener("click", () => shiftMonth(1));
 
+    limitAmount.addEventListener("input", () => clearFieldError(limitAmount));
+    limitAmount.addEventListener("blur", () => { if (!limitAmount.value || Number(limitAmount.value) <= 0) setFieldError(limitAmount, "Enter a positive amount."); });
+
     limitForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const limit_cents = Math.round(Number(limitAmount.value) * 100);
@@ -1443,15 +1472,17 @@
       });
     });
 
-    async function deleteExpense(id) {
+    async function deleteExpense(id, btn) {
       if (!confirm("Delete this expense?")) return;
-      const res = await fetch(`/api/households/${HID}/expenses/${id}`, { method: "DELETE" });
-      if (!res.ok) {
-        budgetStatus.textContent = "Failed to delete expense.";
-        budgetStatus.className = "error";
-        return;
-      }
-      loadBudget();
+      await withLoading(btn, "Removing…", async () => {
+        const res = await fetch(`/api/households/${HID}/expenses/${id}`, { method: "DELETE" });
+        if (!res.ok) {
+          budgetStatus.textContent = "Failed to delete expense.";
+          budgetStatus.className = "error";
+          return;
+        }
+        loadBudget();
+      });
     }
 
     expenseAmount.addEventListener("input", () => clearFieldError(expenseAmount));
@@ -1605,15 +1636,19 @@
     }
 
     exportBtn.addEventListener("click", async () => {
-      const res = await fetch(`/api/households/${encodeURIComponent(HID)}?export&format=json`);
-      const data = await res.json();
-      download(`household-${HID}.json`, JSON.stringify(data, null, 2), "application/json");
+      await withLoading(exportBtn, "Exporting…", async () => {
+        const res = await fetch(`/api/households/${encodeURIComponent(HID)}?export&format=json`);
+        const data = await res.json();
+        download(`household-${HID}.json`, JSON.stringify(data, null, 2), "application/json");
+      });
     });
 
     exportCsvBtn.addEventListener("click", async () => {
-      const res = await fetch(`/api/households/${encodeURIComponent(HID)}?export&format=csv`);
-      const text = await res.text();
-      download(`tasks-${HID}.csv`, text, "text/csv");
+      await withLoading(exportCsvBtn, "Exporting…", async () => {
+        const res = await fetch(`/api/households/${encodeURIComponent(HID)}?export&format=csv`);
+        const text = await res.text();
+        download(`tasks-${HID}.csv`, text, "text/csv");
+      });
     });
 
     inviteEmail.addEventListener("input", () => clearFieldError(inviteEmail));
@@ -1691,5 +1726,41 @@
         status.className = "error";
       }
     }
+
+    // Mobile section nav: scroll-spy + keyboard navigation (NFR-012, NFR-013).
+    (function setupSectionNav() {
+      const nav = document.querySelector(".section-nav");
+      if (!nav) return;
+      const links = Array.from(nav.querySelectorAll("a[href^='#']"));
+      const sections = links
+        .map((a) => document.querySelector(a.getAttribute("href")))
+        .filter(Boolean);
+      const setActive = (id) => {
+        for (const a of links) {
+          if (a.getAttribute("href") === `#${id}`) a.setAttribute("aria-current", "true");
+          else a.removeAttribute("aria-current");
+        }
+      };
+      if ("IntersectionObserver" in window) {
+        const obs = new IntersectionObserver((entries) => {
+          for (const e of entries) {
+            if (e.isIntersecting) setActive(e.target.id);
+          }
+        }, { rootMargin: "-40% 0px -50% 0px", threshold: 0 });
+        for (const s of sections) obs.observe(s);
+      }
+      nav.addEventListener("keydown", (e) => {
+        const idx = links.indexOf(document.activeElement);
+        if (idx < 0) return;
+        let next = idx;
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (idx + 1) % links.length;
+        else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (idx - 1 + links.length) % links.length;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = links.length - 1;
+        else return;
+        e.preventDefault();
+        links[next].focus();
+      });
+    })();
 
     initAuth();

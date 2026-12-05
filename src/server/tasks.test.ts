@@ -136,3 +136,38 @@ describe("XSS safety (UI rendering)", () => {
     expect(data.tasks[0].title).toBe(payload);
   });
 });
+
+describe("V3 validation UX (app.js)", () => {
+  let appJs = "";
+  let styles = "";
+  beforeEach(async () => {
+    const jsRes = await handle(new Request(`${base}/app.js`));
+    appJs = await jsRes.text();
+    const cssRes = await handle(new Request(`${base}/styles.css`));
+    styles = await cssRes.text();
+  });
+
+  test("aria-describedby links error spans to inputs", () => {
+    expect(appJs).toContain('input.setAttribute("aria-describedby", err.id)');
+    expect(appJs).toContain("aria-describedby");
+  });
+
+  test("blur validation covers all validated fields", () => {
+    for (const id of ["invName", "invQty", "invUnit", "calTitle", "calStart", "limitAmount"]) {
+      expect(appJs).toContain(`${id}.addEventListener(\"blur\"`);
+    }
+  });
+
+  test("destructive/async actions use withLoading", () => {
+    expect(appJs).toContain('withLoading(del, "Removing…"');
+    expect(appJs).toContain('withLoading(adv, "Advancing…"');
+    expect(appJs).toContain('withLoading(seedLowStockBtn, "Adding…"');
+    expect(appJs).toContain('withLoading(notifReadAllBtn, "Marking…"');
+  });
+
+  test("mobile section nav has scroll-spy and keyboard nav", () => {
+    expect(appJs).toContain("IntersectionObserver");
+    expect(appJs).toContain('e.key === "ArrowRight"');
+    expect(styles).toContain('aria-current="true"');
+  });
+});

@@ -89,6 +89,7 @@
     .section-nav { display: none; gap: .5rem; overflow-x: auto; padding: .5rem 0; position: sticky; top: 0; background: var(--bg); z-index: 10; -webkit-overflow-scrolling: touch; }
     .section-nav a { white-space: nowrap; padding: .35rem .7rem; border-radius: 999px; background: var(--surface-2); color: var(--text); text-decoration: none; font-size: .85rem; border: 1px solid var(--border); }
     .section-nav a:hover { background: var(--primary); color: var(--primary-contrast); }
+    .section-nav a[aria-current="true"] { background: var(--primary); color: var(--primary-contrast); }
     @media (max-width: 640px) {
       .section-nav { display: flex; }
     }
