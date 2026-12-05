@@ -480,6 +480,83 @@ Sources: web search (2026-12-05) across family-organizer and home-maintenance ro
 4. **Recurrence model** — `next_due_at` only; advance-by-copy (mirroring bills/events) rather than a scheduler. Consistent with the Workers no-cron constraint (§13.8).
 5. **Attachment prefix** — `maintenance/` added to the `GET /api/backup/object` allow-list alongside `receipts/`. Backup snapshot enumeration must list both prefixes.
 
-### 14.5 Out of scope for V5 design (unchanged)
+### 14.5 API contract (maintenance and email preferences)
+
+Base `/api`, JSON in/out, auth required, household context in path, writes require same-origin `Origin` (existing rules, §5/§8).
+
+**Maintenance entries (FR-050)**
+- `GET /api/households/:hid/maintenance` — list; filters `item` (substring), `from`, `to` (ISO dates), `due` (`overdue` = `next_due_at <= today`). Returns entries with `provider_name` and `attachment_count`, newest `performed_at` first; `Needs attention` and `Coming up` grouping is computed client-side from `next_due_at`.
+- `POST /api/households/:hid/maintenance` — body `{item, performed_at, cost_cents?, notes?, next_due_at?, provider_id?}`. Validates item + performed_at required; cost_cents ≥ 0; provider belongs to the household. Returns `201 {entry}`. Audited (`maintenance.create`).
+- `PATCH /api/households/:hid/maintenance/:id` — partial update of any field above. Audited (`maintenance.update`).
+- `DELETE /api/households/:hid/maintenance/:id` — hard delete; cascades to `MaintenanceAttachment` rows and their R2 objects. Audited (`maintenance.delete`).
+- `GET /api/households/:hid/maintenance/:id/attachments` — list.
+- `POST /api/households/:hid/maintenance/:id/attachments` — multipart upload; reuses the receipt upload path with R2 prefix `maintenance/`; creates a `MaintenanceAttachment` row. Max size and content-type allow-list identical to receipts.
+- `DELETE /api/households/:hid/maintenance/:id/attachments/:aid` — owner or uploader.
+
+**Service providers (FR-052, Should)**
+- `GET /api/households/:hid/maintenance/providers` — list.
+- `POST /api/households/:hid/maintenance/providers` — body `{name, contact?, notes?}`; unique per household (case-insensitive).
+- `PATCH /api/households/:hid/maintenance/providers/:id` — partial update.
+- `DELETE /api/households/:hid/maintenance/providers/:id` — blocked if any entry references it (409 `provider_in_use`); otherwise hard delete.
+
+**Notification preferences (FR-071)**
+- `GET /api/notification-preferences` — caller's preferences across all types, with defaults (all opted out) filled in for any type without a row.
+- `PATCH /api/notification-preferences` — body `{type, channel, enabled}`. Validates type is known and channel is `email`. Audited (`notificationpref.update`).
+- `GET /api/notifications/unsubscribe?token=...` — no auth; validates the HMAC token, sets `enabled = 0` for that `(user, type, email)`, returns a small confirmation page (HTML). Idempotent: an already-opted-out preference stays opted out.
+
+**Send path (internal only).** No public endpoint triggers an email. Existing flows (task assignment, expense split, low-stock/expiry, reminder due, bill reminder, maintenance due, invite) call a single server-side `sendNotification(user, type, payload)` that (1) checks `NotificationPreference` for `(user, type, email)` and returns early if opted out, (2) renders subject/body from a template, (3) calls the chosen provider's send endpoint, (4) records an in-app notification (FR-070) regardless of email opt-in, (5) never throws to the caller — failures are logged without PII and surfaced only as a metric. Maintenance due is detected request-time (like reminders): when a member loads the app, entries with `next_due_at <= today` without a `maintenance.due` notification for that occurrence raise an in-app notification and, if opted in, an email; deduped by an existing notification row referencing the entry id and due date.
+
+### 14.6 UX flows
+
+- **Maintenance list.** Single section `Maintenance` in the existing section nav. Two groups at top: `Needs attention` (next_due_at ≤ today, ascending) and `Coming up` (future, ascending), then `History` (performed_at desc, paginated). Each row: item, performed_at, cost (household currency), provider, attachment count, next_due_at. Empty state announced via `role="status"` (V3 pattern).
+- **Add entry.** Inline form (V3 component styling): item (required), performed_at (date, required, default today), cost (optional), notes (optional, textarea), provider (select + "add provider" quick action), next_due_at (optional date), attachments (multi-file, optional, reusing the receipt uploader). Submit → optimistic append → server confirm; validation errors inline with focus move (V3 pattern).
+- **Edit/delete.** Inline edit on the row (reuse task edit pattern); delete with confirm; attachment delete per item.
+- **Provider management.** Small modal/panel listing providers with add/edit/delete and a linked-entry count; delete blocked with a message if in use.
+- **Notification preferences.** New `Notifications` subsection in the existing Settings panel: one toggle per type (bills due, low stock, expiry, task assignments, maintenance reminders, invites) for email, default off, with a one-line description each. Saved on change (PATCH). A link to the unsubscribe confirmation is not needed in-app (the email carries it).
+- **Email.** Plain text + minimal HTML, subject `[HouseHolder] <short summary>`, body: one sentence, a link to the relevant section of the app, and a signed unsubscribe link. No household content beyond what the subject needs.
+- **Unsubscribe confirmation page.** Standalone HTML page (served by the Worker, no auth) showing "You've been unsubscribed from <type> emails for <app>" with a link back to settings. Works even if the user is signed out.
+
+### 14.7 Security and threat model
+
+- **Auth & isolation.** All maintenance and preference endpoints require auth + active membership; every query scoped by `household_id`; writes require same-origin `Origin` (existing, §8). Foreign-origin writes return 403. Attachments additionally scoped by `entry_id` belonging to the same household.
+- **Attachment upload.** Reuse receipt validation: content-type allow-list, size cap, R2 key generated server-side with prefix `maintenance/` (never trust a client-supplied key); metadata in D1. Delete cascades rows + objects.
+- **Email send path is internal only.** No public endpoint triggers a send; triggers are server-side calls from existing flows. All sends go through one function that checks opt-in first.
+- **Unsubscribe token.** HMAC-signed over `(user_id, type, expiry)` with a secret held in the Workers runtime (env), compared in constant time. Validated server-side; on success sets `enabled = 0`. Idempotent (re-running is safe). Expiry 90 days; an expired/invalid token renders "link expired — manage preferences in the app" rather than an error. Secret rotation invalidates outstanding tokens (acceptable).
+- **PII.** Recipient addresses come from auth (`user.email`) and are held only in memory during a send; never written to D1 or logs. `NotificationPreference` stores no email column. Logs record type and outcome, never address or household content.
+- **Provider credentials.** `EMAIL_API_KEY` (and any sender-domain config) live in the Sites secret store only; never in the repo, `.env`, logs, or snapshots.
+- **Injection.** Subject and body are built from structured fields via the provider's JSON API, never by string-concatenating into SMTP headers.
+- **IDOR.** Maintenance entries and attachments are looked up by id only after a household-membership check and a `household_id` match; no client-supplied household id is trusted.
+- **Threat: unsubscribe token forgery.** Mitigated by HMAC + constant-time compare + expiry.
+- **Threat: email flooding / abuse.** Mitigated by opt-in default off, server-side triggers only, and per-user/per-type dedup for reminders. No client-triggered send exists.
+- **Threat: attachment path traversal.** Mitigated by server-generated keys and prefix validation on retrieval.
+
+### 14.8 Test strategy
+
+- **Handler tests** (Bun, in-memory SQLite): maintenance CRUD; household isolation (member of household A cannot read/write B's entries); foreign-origin 403 on writes; validation errors; cascade delete of entries + attachments; provider CRUD and `provider_in_use` block; opt-in persistence and defaults; unsubscribe token validation (valid, expired, tampered, replay/idempotent).
+- **Parity tests** (Bun vs. Worker): `ensureSchema` creates the new tables on both runtimes; list/create and attachment upload produce identical results; backup snapshot includes the new tables.
+- **Email send tests** (mock the provider's `fetch`): send occurs only when opted in; no send when opted out; in-app notification always created; correct recipient/type; unsubscribe link present and valid; failures are swallowed (no throw to caller) and logged without PII.
+- **Backup/restore:** `scripts/restore-drill.ts` extended to include `maintenance_entries`, `service_providers`, `maintenance_attachments`, `notification_preferences` in the count comparison; an old snapshot without them restores with zero rows (tolerated).
+- **UI smoke** (structural, `src/server/ui.test.ts` pattern): new section renders; empty/error states announced; toggle persistence; attachment uploader present.
+- **Manual:** a real inbox delivery check in preview (send to the owner's address) and an unsubscribe click-through; recorded in Testing evidence.
+
+### 14.9 Migration and rollback
+
+- **Additive only.** New tables via `ensureSchema` (`CREATE TABLE IF NOT EXISTS`); no data migration, no column changes to existing tables. Rollback = revert code; orphaned tables are harmless.
+- **Attachments.** New R2 prefix `maintenance/`; `GET /api/backup/object` allow-list extended to `receipts/` + `maintenance/`. Older snapshots that predate maintenance restore with zero rows for the new tables (restore inserts 0).
+- **Provider credential.** `EMAIL_API_KEY` is provisioned only at deploy time via `sites_set_secret`. If unset, the send path fails closed (no email, in-app still works) — a natural kill switch and a safe rollback (remove the secret → in-app only).
+- **Feature gating.** Maintenance is additive (new section, no change to existing flows). Email is gated by opt-in default off, so even a buggy send path cannot email anyone until a user opts in.
+- **No rollback of user data** is required; all changes are append-only.
+
+### 14.4 Open design decisions (V5) — updated
+
+1. **Direct sender vs. Knock** — settled in favour of a single direct sender (§14.1, D-V5-1 revised). Knock retained as fallback. Remaining: which direct provider, chosen via `gravity_index` at the start of Development (search `218d68e9-34a1-49d6-8475-9e90c683c21f` returned only Knock again, so a more targeted search or direct provider docs will be used).
+2. **Hosted preference centre vs. in-app opt-in UI** — default to in-app (§14.6), Knock's hosted page as fallback.
+3. **`MaintenanceEntry.item` free text vs. catalogue** — default free text (§14.2).
+4. **Recurrence model** — `next_due_at` only; advance-by-copy, no scheduler (§14.2, consistent with §13.8).
+5. **Attachment prefix** — `maintenance/` added to the backup object allow-list (§14.2, §14.9).
+6. **Unsubscribe token scheme** — HMAC over `(user_id, type, expiry)` with a 90-day expiry, renewable on each send (§14.7).
+7. **Maintenance due detection** — request-time, deduped via notification rows (§14.5).
+
+### 14.10 Out of scope for V5 design (unchanged)
 
 Framework migration; native/PWA apps; offline-first sync; multi-currency; i18n (NFR-010); ICS export (FR-043); push notifications (FR-072); gamification (FR-014); task comments/attachments (FR-015); barcode (FR-033); price history (FR-034); doc tag/search/link (FR-061/062); climate-aware scheduling; appliance catalogue; contractor marketplace. Marketing, onboarding, billing remain out.
