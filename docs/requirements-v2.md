@@ -6,7 +6,7 @@
 <!-- doc-lint: owns none — V2 adds no new IDs and restates the V1 IDs it carries forward -->
 
 **Status:** **V2 closed (V2.0, 2026-12-05).** Evaluation: §9.
-**Source:** `docs/requirements.md` (v0.1, rev 6; V1 evaluation §9); `docs/design.md` (v0.2); `docs/traceability.md` (rev 5); `TODO.md` (agile lifecycle); user scope decisions recorded in §5.1 (this doc).
+**Source:** `docs/requirements.md` (v0.1, rev 6; V1 evaluation §9); `docs/design.md` (v0.2); `docs/traceability.md` (rev 5); `docs/lifecycle.md` (agile lifecycle); user scope decisions recorded in §5.1 (this doc).
 **Owner:** Joaquin (project lead). **Date:** 2026-12-02. **Finalized:** 2026-12-05.
 
 ---

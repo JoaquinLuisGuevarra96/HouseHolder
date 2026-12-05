@@ -2,7 +2,7 @@
 <!-- doc-lint: owns NFR-011..NFR-014 -->
 
 **Status:** **In progress — Development increments done, Testing partial, Evaluation not started (2026-12-05).** V3 is not closed.
-**Source:** `docs/requirements-v2.md` (V2, §9 evaluation), `docs/design.md` (v0.3 §12), `TODO.md` agile lifecycle, user scope decision 2026-12-04.
+**Source:** `docs/requirements-v2.md` (V2, §9 evaluation), `docs/design.md` (v0.3 §12), `docs/lifecycle.md` agile lifecycle, user scope decision 2026-12-04.
 **Owner:** Joaquin (project lead). **Date:** 2026-12-04. **Last assessed:** 2026-12-05.
 
 ---
