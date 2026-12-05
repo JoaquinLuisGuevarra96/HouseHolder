@@ -1013,6 +1013,44 @@
       }
     }
 
+    const NOTIFICATION_KINDS = {
+      "task.assigned": "Task",
+      "expense.split": "Expense",
+      "bill.reminder": "Bill",
+      "inventory.low_stock": "Inventory",
+      "reminder.due": "Reminder",
+    };
+
+    function notificationPayload(n) {
+      try {
+        const payload = JSON.parse(n.payload_json || "{}");
+        return payload && typeof payload === "object" ? payload : {};
+      } catch {
+        return {};
+      }
+    }
+
+    // FR-070 rows show what happened, not the internal type or JSON payload.
+    function notificationText(n) {
+      const payload = notificationPayload(n);
+      switch (n.type) {
+        case "task.assigned":
+          return payload.title ? `Task assigned: ${payload.title}` : "A task was assigned to you.";
+        case "expense.split":
+          return typeof payload.amount_cents === "number"
+            ? `You were added to an expense of ${money(payload.amount_cents)}.`
+            : "You were added to an expense.";
+        case "bill.reminder":
+          return "A recurring bill is due.";
+        case "inventory.low_stock":
+          return payload.name ? `${payload.name} is running low.` : "An inventory item is running low.";
+        case "reminder.due":
+          return payload.title ? `Reminder: ${payload.title}` : "A reminder is due.";
+        default:
+          return "You have a new notification.";
+      }
+    }
+
     function renderNotifications(items) {
       notificationList.replaceChildren();
       if (!items.length) {
@@ -1022,23 +1060,35 @@
       for (const n of items) {
         const li = document.createElement("li");
         if (n.read) li.className = "done";
+        const text = notificationText(n);
         const title = document.createElement("span");
         title.className = "title";
-        title.textContent = `${n.type} · ${n.payload_json || ""}`;
-        const ack = document.createElement("button");
-        ack.type = "button";
-        ack.className = "editBtn";
-        ack.textContent = n.read ? "Read" : "Mark read";
-        ack.setAttribute("aria-label", `${n.read ? "Read" : "Mark read"} notification ${n.id}`);
-        ack.addEventListener("click", async () => {
-          await fetch(`/api/notifications/${n.id}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json", Origin: window.location.origin },
-            body: JSON.stringify({ read: true }),
+        title.textContent = text;
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        meta.textContent = NOTIFICATION_KINDS[n.type] || "Notice";
+        li.append(title, meta);
+        if (n.read) {
+          const read = document.createElement("span");
+          read.className = "muted";
+          read.textContent = "Read";
+          li.append(read);
+        } else {
+          const ack = document.createElement("button");
+          ack.type = "button";
+          ack.className = "editBtn";
+          ack.textContent = "Mark read";
+          ack.setAttribute("aria-label", `Mark read: ${text}`);
+          ack.addEventListener("click", async () => {
+            await fetch(`/api/notifications/${n.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json", Origin: window.location.origin },
+              body: JSON.stringify({ read: true }),
+            });
+            loadNotifications();
           });
-          loadNotifications();
-        });
-        li.append(title, ack);
+          li.append(ack);
+        }
         notificationList.append(li);
       }
     }

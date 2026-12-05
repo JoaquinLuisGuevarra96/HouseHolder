@@ -29,6 +29,7 @@ const REQUIREMENT_DOCS = [
   "docs/requirements.md",
   "docs/requirements-v2.md",
   "docs/requirements-v3.md",
+  "docs/requirements-v4.md",
 ];
 const SCAN_ROOTS = ["docs", "src", "public", "scripts", ".github"];
 const SCAN_FILES = ["README.md", "AGENTS.md", "TODO.md"];
@@ -106,13 +107,12 @@ for (const doc of REQUIREMENT_DOCS) {
   }
 }
 
-// 4: every declared bullet must belong to a document that owns it.
-for (const [id, owner] of owners) {
-  if (!owner.declared.has(id)) {
-    fail(owner.doc, `owns ${id} but never declares it as a '- **${id}**' bullet`);
-  }
-  void id;
+// 3a: every owned ID must be declared by the document that owns it.
+for (const [id, { doc, declared }] of owners) {
+  if (!declared.has(id)) fail(doc, `owns ${id} but never declares it as a '- **${id}**' bullet`);
 }
+
+// 4: every declared bullet must belong to a document that owns it.
 for (const doc of REQUIREMENT_DOCS) {
   const text = readFileSync(join(ROOT, doc), "utf8");
   lines(text).forEach((line, i) => {

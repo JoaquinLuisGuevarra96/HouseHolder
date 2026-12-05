@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# Blocks: direct commits to main/master, and staging of secret-like files.
+# Blocks: direct commits to main/master, staging of secret-like files, and
+# requirement-ID drift (doc-lint: one owner per ID, every reference resolvable).
 set -eu
 branch=$(git symbolic-ref --short HEAD 2>/dev/null || echo "")
 case "$branch" in
@@ -8,5 +9,13 @@ esac
 if git diff --cached --name-only | grep -Eq '(^|/)(\.env(\..*)?|.*\.(pem|key|p12)|id_(rsa|ed25519))$'; then
   echo "pre-commit: secret-like file staged (.env/.pem/.key/id_*). Unstage it." >&2
   git diff --cached --name-only | grep -E '(^|/)(\.env(\..*)?|.*\.(pem|key|p12)|id_(rsa|ed25519))$' >&2
+  exit 1
+fi
+if ! command -v bun >/dev/null 2>&1; then
+  echo "pre-commit: bun not found on PATH; cannot run doc-lint (scripts/lint-docs.ts)." >&2
+  exit 1
+fi
+if ! (cd "$(git rev-parse --show-toplevel)" && bun run lint:docs); then
+  echo "pre-commit: doc-lint failed. Fix requirement-ID ownership/references in docs/." >&2
   exit 1
 fi

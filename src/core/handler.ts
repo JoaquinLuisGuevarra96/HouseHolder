@@ -4,10 +4,18 @@ import type { FreebuffUser } from "@freebuff/auth";
 import { TASK_COLUMNS, INVENTORY_COLUMNS, SHOPPING_COLUMNS, CALENDAR_COLUMNS, NOTIFICATION_COLUMNS, RECEIPT_COLUMNS, ensureDefaultHousehold } from "./db";
 import type { Db } from "./db";
 
+export interface StoredObject {
+  key: string;
+  size: number;
+  uploaded?: string;
+  contentType?: string;
+}
+
 export interface FileStorage {
   put(key: string, data: Uint8Array, contentType: string): Promise<void>;
   get(key: string): Promise<{ body: Uint8Array; contentType?: string } | null>;
   delete(key: string): Promise<void>;
+  list(prefix?: string): Promise<StoredObject[]>;
 }
 
 interface Ctx {
@@ -17,6 +25,7 @@ interface Ctx {
   resendApiKey?: string;
   resendFrom?: string;
   files?: FileStorage;
+  backupToken?: string;
 }
 
 type Role = "owner" | "member" | "guest";
@@ -24,6 +33,43 @@ type Role = "owner" | "member" | "guest";
 const PRIVATE = { "Cache-Control": "private, no-store" };
 const ROLES: readonly Role[] = ["owner", "member", "guest"];
 const WRITE_METHODS = new Set(["POST", "PATCH", "DELETE"]);
+
+// NFR-008: every table in the schema, in a stable order (memberships has no id).
+export const BACKUP_TABLES = [
+  "households",
+  "memberships",
+  "invitations",
+  "tasks",
+  "audit_log",
+  "categories",
+  "expenses",
+  "expense_splits",
+  "budget_limits",
+  "settlements",
+  "inventory_items",
+  "shopping_list_items",
+  "calendar_events",
+  "notifications",
+  "receipts",
+] as const;
+const BACKUP_PREFIX = "backups/";
+const BACKUP_RETAIN = 7;
+const RECEIPT_PREFIX = "receipts/";
+
+// Snapshot filenames sort chronologically: backups/2026-12-05T031500Z.json
+function backupStamp(now: Date = new Date()): string {
+  const iso = now.toISOString();
+  return `${iso.slice(0, 10)}T${iso.slice(11, 19).replace(/:/g, "")}Z`;
+}
+
+// The token is the whole authorization for the backup endpoint, so compare it
+// without an early exit.
+function tokensMatch(given: string, expected: string): boolean {
+  if (given.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
 
 function isRole(value: unknown): value is Role {
   return typeof value === "string" && (ROLES as readonly string[]).includes(value);
@@ -527,6 +573,12 @@ function getFileStorage(ctx: Ctx): FileStorage {
     async delete(key) {
       IN_MEMORY_FILES.delete(key);
     },
+    async list(prefix = "") {
+      return [...IN_MEMORY_FILES.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, entry]) => ({ key, size: entry.body.byteLength, contentType: entry.contentType }));
+    },
   };
 }
 
@@ -539,10 +591,114 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
   if (WRITE_METHODS.has(method) && !isSameOriginRequest(request, origin)) return forbidden();
 
-  // /api/health
+  // /api/health — availability probe (NFR-004). No auth, no household data.
   if (path === "/api/health" && method === "GET") {
-    await db.prepare("SELECT 1").first();
-    return json({ ok: true }, 200);
+    try {
+      await db.prepare("SELECT 1").first();
+      return json({ ok: true }, 200, { "Cache-Control": "no-store" });
+    } catch {
+      return json({ ok: false, db: "unavailable" }, 503, { "Cache-Control": "no-store" });
+    }
+  }
+
+  // /api/backup — owner-only snapshot for NFR-008 (§13.4). Disabled without a token.
+  if (path === "/api/backup" || path === "/api/backup/object") {
+    if (method !== "GET") return notFound();
+    if (!ctx.backupToken) {
+      return json(
+        { error: { code: "backup_disabled", message: "Backup token is not configured" } },
+        503,
+        { "Cache-Control": "no-store" },
+      );
+    }
+    const authHeader = request.headers.get("authorization") || "";
+    const given = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    if (!given || !tokensMatch(given, ctx.backupToken)) {
+      return json(
+        { error: { code: "unauthorized", message: "Valid backup token required" } },
+        401,
+        { "Cache-Control": "no-store", "WWW-Authenticate": "Bearer" },
+      );
+    }
+
+    if (path === "/api/backup/object") {
+      const key = url.searchParams.get("key") || "";
+      if (key.includes("..")) return validation("key must be a receipt object");
+      // New uploads live under receipts/; legacy rows may still use a bare UUID
+      // key, so also accept any key recorded in the receipts table.
+      const known = key.startsWith(RECEIPT_PREFIX)
+        ? true
+        : !!(await db.prepare("SELECT 1 FROM receipts WHERE r2_key = ?").bind(key).first());
+      if (!known) return validation("key must be a receipt object");
+      if (!ctx.files) return notFound();
+      const obj = await ctx.files.get(key);
+      if (!obj) return notFound();
+      return new Response(obj.body, {
+        status: 200,
+        headers: {
+          "Content-Type": obj.contentType || "application/octet-stream",
+          "Content-Disposition": `attachment; filename="${key.slice(key.lastIndexOf("/") + 1)}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    if (!ctx.files) return json({ error: { code: "storage_unavailable", message: "File storage is not configured" } }, 503);
+
+    const tables: Record<string, any[]> = {};
+    const counts: Record<string, number> = {};
+    for (const table of BACKUP_TABLES) {
+      const res = await db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
+      const rows = (res.results || []) as any[];
+      tables[table] = rows;
+      counts[table] = rows.length;
+    }
+    const r2 = await ctx.files.list(RECEIPT_PREFIX);
+    // Compatibility: receipts uploaded before the receipts/ prefix change may
+    // still be keyed by a bare UUID. Surface them in the inventory too, using
+    // the stored metadata, so they are not silently omitted from backups.
+    const legacyRows = (await db.prepare("SELECT r2_key, size_bytes, content_type, created_at FROM receipts").all()).results || [];
+    const seen = new Set(r2.map((o) => o.key));
+    for (const row of legacyRows as any[]) {
+      if (typeof row.r2_key === "string" && !row.r2_key.startsWith(RECEIPT_PREFIX) && !seen.has(row.r2_key)) {
+        r2.push({
+          key: row.r2_key,
+          size: Number(row.size_bytes ?? 0),
+          uploaded: row.created_at
+            ? new Date(
+                String(row.created_at).includes("T")
+                  ? String(row.created_at)
+                  : String(row.created_at).replace(" ", "T") + "Z",
+              ).toISOString()
+            : undefined,
+          contentType: row.content_type || undefined,
+        });
+        seen.add(row.r2_key);
+      }
+    }
+    const snapshot = { meta: { generated_at: new Date().toISOString(), counts }, tables, r2 };
+    const body = JSON.stringify(snapshot);
+    const bytes = new TextEncoder().encode(body);
+
+    const stamp = backupStamp();
+    const key = `${BACKUP_PREFIX}${stamp}.json`;
+    await ctx.files.put(key, bytes, "application/json");
+    const existing = (await ctx.files.list(BACKUP_PREFIX))
+      .map((o) => o.key)
+      .sort()
+      .reverse();
+    for (const stale of existing.slice(BACKUP_RETAIN)) {
+      await ctx.files.delete(stale);
+    }
+
+    return new Response(body, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Disposition": `attachment; filename="householder-${stamp}.json"`,
+        "Cache-Control": "no-store",
+      },
+    });
   }
 
   // /api/me
@@ -600,18 +756,39 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
   // /api/households
   if (path === "/api/households" && method === "GET") {
+    const requestStart = performance.now();
+    const authStart = requestStart;
     const user = await getUser();
+    const authMs = performance.now() - authStart;
     if (!user) return unauthorized();
     // Ensure a personal household exists so a first-time user never sees an
     // empty list (mirrors /api/me; avoids a client-side race on fresh DBs).
-    await ensureDefaultHousehold(db, user.sub);
-    const res = await db
-      .prepare(
-        "SELECT h.id, h.name, h.currency, h.timezone, h.week_start, m.role FROM households h JOIN memberships m ON m.household_id = h.id WHERE m.user_id = ? AND m.active = 1",
-      )
-      .bind(user.sub)
-      .all();
-    return json({ households: res.results || [] }, 200, PRIVATE);
+    const householdQuery = db.prepare(
+      "SELECT h.id, h.name, h.currency, h.timezone, h.week_start, m.role FROM households h JOIN memberships m ON m.household_id = h.id WHERE m.user_id = ? AND m.active = 1",
+    );
+    let dbMs = 0;
+    let ensureMs = 0;
+    const firstStart = performance.now();
+    const first = await householdQuery.bind(user.sub).all();
+    dbMs += performance.now() - firstStart;
+    let households = first.results || [];
+    if (households.length === 0) {
+      const ensureStart = performance.now();
+      await ensureDefaultHousehold(db, user.sub);
+      ensureMs = performance.now() - ensureStart;
+      const secondStart = performance.now();
+      const second = await householdQuery.bind(user.sub).all();
+      dbMs += performance.now() - secondStart;
+      households = second.results || [];
+    }
+    const totalMs = performance.now() - requestStart;
+    const serverTiming = [
+      `auth;dur=${authMs.toFixed(1)}`,
+      `db;dur=${dbMs.toFixed(1)}`,
+      `ensure;dur=${ensureMs.toFixed(1)}`,
+      `total;dur=${totalMs.toFixed(1)}`,
+    ].join(", ");
+    return json({ households }, 200, { ...PRIVATE, "Server-Timing": serverTiming });
   }
 
   // Household settings (owner only) + data export.
@@ -2268,7 +2445,9 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       return validation("file must be an image or PDF");
     }
     const buf = new Uint8Array(await file.arrayBuffer());
-    const key = crypto.randomUUID();
+    // Store under receipts/ so the backup inventory (FILES.list("receipts/"))
+    // and GET /api/backup/object can find it. The UUID keeps the key unique.
+    const key = `receipts/${crypto.randomUUID()}`;
     const storage = getFileStorage(ctx);
     await storage.put(key, buf, contentType);
     const info = await db

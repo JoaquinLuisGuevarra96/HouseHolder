@@ -6,7 +6,7 @@
       --prio-low-bg: #e6f4ea; --prio-low-fg: #1e6b34;
       --prio-medium-bg: #fff4d6; --prio-medium-fg: #7a5200;
       --prio-high-bg: #fde2e1; --prio-high-fg: #a3282a;
-      --radius: 10px; --radius-sm: 6px;
+      --radius: 10px; --radius-sm: 6px; --target: 2.75rem;
       --shadow: 0 1px 2px rgba(16,24,40,.05), 0 4px 12px rgba(16,24,40,.05);
       font-family: "Mulish", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
       color-scheme: light dark;
@@ -43,7 +43,7 @@
     .household-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
     .auth-bar { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
     form { display: flex; gap: .5rem; margin: .75rem 0; flex-wrap: wrap; align-items: center; }
-    input, select, button { padding: .5rem .75rem; font-size: 1rem; min-height: 2.5rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-family: inherit; }
+    input, select, button { padding: .5rem .75rem; font-size: 1rem; min-height: var(--target); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-family: inherit; }
     button { cursor: pointer; background: var(--primary); color: var(--primary-contrast); border: none; font-weight: 600; }
     button.secondary { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
     button.danger { background: var(--danger); }
@@ -76,18 +76,19 @@
     .overdue { color: var(--danger); font-weight: 600; }
     .filters { display: flex; gap: .5rem; flex-wrap: wrap; margin: .5rem 0 1rem; }
     .monthBar { display: flex; gap: .5rem; align-items: center; margin: .75rem 0; flex-wrap: wrap; }
-    .editBtn { padding: .35rem .6rem; font-size: .85rem; min-height: 2.25rem; }
+    .editBtn { padding: .35rem .6rem; font-size: .85rem; min-height: var(--target); min-width: var(--target); }
     .editForm { flex-basis: 100%; display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; margin: .25rem 0 0; }
     .editForm input, .editForm select, .editForm button { padding: .35rem .5rem; font-size: .9rem; }
     ul:empty::before { content: "Nothing here yet."; color: var(--muted); font-style: italic; display: block; padding: .75rem 0; }
     table { width: 100%; border-collapse: collapse; }
     th, td { padding: .5rem; border-bottom: 1px solid var(--border); text-align: left; }
-    .section { margin: 1rem 0; }
+    .section { margin: 1rem 0; scroll-margin-top: 3.5rem; }
     .section h2 { display: flex; align-items: center; gap: .5rem; }
     .field-error { color: var(--danger); font-size: .8rem; display: block; width: 100%; min-height: 1rem; }
     input[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--danger); }
-    .section-nav { display: none; gap: .5rem; overflow-x: auto; padding: .5rem 0; position: sticky; top: 0; background: var(--bg); z-index: 10; -webkit-overflow-scrolling: touch; }
-    .section-nav a { white-space: nowrap; padding: .35rem .7rem; border-radius: 999px; background: var(--surface-2); color: var(--text); text-decoration: none; font-size: .85rem; border: 1px solid var(--border); }
+    .section-nav { display: none; gap: .5rem; overflow-x: auto; padding: .5rem 0; position: sticky; top: 0; background: var(--bg); z-index: 10; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+    .section-nav::-webkit-scrollbar { display: none; }
+    .section-nav a { display: inline-flex; align-items: center; min-height: var(--target); white-space: nowrap; padding: .35rem .7rem; border-radius: 999px; background: var(--surface-2); color: var(--text); text-decoration: none; font-size: .85rem; border: 1px solid var(--border); }
     .section-nav a:hover { background: var(--primary); color: var(--primary-contrast); }
     .section-nav a[aria-current="true"] { background: var(--primary); color: var(--primary-contrast); }
     @media (max-width: 640px) {

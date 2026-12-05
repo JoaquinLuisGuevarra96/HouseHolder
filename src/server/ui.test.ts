@@ -97,13 +97,16 @@ describe("contrast (NFR-013, WCAG 2.1 AA)", () => {
     ["dark", dark],
   ] as const) {
     test(`${theme} token pairs reach 4.5:1`, () => {
+      const failures: string[] = [];
       for (const [fg, bg] of CONTRAST_PAIRS) {
+        if (!palette[fg] || !palette[bg]) {
+          failures.push(`${fg} on ${bg}: token not defined`);
+          continue;
+        }
         const ratio = contrast(palette[fg], palette[bg]);
-        expect({ theme, pair: `${fg} on ${bg}`, ratio: Number(ratio.toFixed(2)) }).toMatchObject({
-          ratio: expect.any(Number),
-        });
-        expect(ratio).toBeGreaterThanOrEqual(4.5);
+        if (ratio < 4.5) failures.push(`${fg} on ${bg}: ${ratio.toFixed(2)}:1`);
       }
+      expect(failures).toEqual([]);
     });
   }
 });
@@ -151,12 +154,46 @@ describe("accessibility wiring (NFR-013)", () => {
     expect(html).not.toMatch(/tabindex="[1-9]/);
     expect(html.match(/<h1\b/g)?.length).toBe(1);
   });
+
+  test("content sits in a main landmark outside the navigation", () => {
+    const start = html.indexOf("<main");
+    const end = html.indexOf("</main>");
+    expect(start).toBeGreaterThan(html.indexOf("</nav>"));
+    expect(end).toBeGreaterThan(start);
+    const main = html.slice(start, end);
+    for (const id of ["settingsSection", "membersSection", "tasksSection", "budgetSection", "inventorySection", "calendarSection", "notificationsSection"]) {
+      expect(main).toContain(`id="${id}"`);
+    }
+  });
+
+  test("notification rows carry human copy and a summary-based action name", () => {
+    expect(appJs).toContain("function notificationText");
+    expect(appJs).not.toContain('n.payload_json || ""');
+    expect(appJs).not.toContain("notification ${n.id}");
+    for (const type of ["task.assigned", "expense.split", "bill.reminder", "inventory.low_stock", "reminder.due"]) {
+      expect(appJs).toContain(type);
+    }
+  });
+
+  test("a required date field declares aria-required, not native invalid state", () => {
+    const start = lineWith('id="calStart"');
+    expect(start).toContain('aria-required="true"');
+    expect(start).not.toMatch(/\srequired[\s/>]/);
+    expect(appJs).toContain('if (!calStart.value) { setFieldError(calStart, "Start date is required."); calStart.focus(); return; }');
+  });
 });
 
 describe("responsive layout (NFR-012)", () => {
   test("viewport is declared and phone widths cannot scroll sideways", () => {
     expect(html).toContain('name="viewport" content="width=device-width, initial-scale=1"');
     expect(css).toMatch(/@media \(max-width: 640px\) \{[^}]*body \{[^}]*overflow-x: hidden/);
+  });
+
+  test("interactive targets share a 44 px minimum and the nav keeps no native scrollbar", () => {
+    expect(css).toContain("--target: 2.75rem");
+    expect(css).toMatch(/input, select, button \{[^}]*min-height: var\(--target\)/);
+    expect(css).toMatch(/\.section-nav a \{[^}]*min-height: var\(--target\)/);
+    expect(css).toContain("scrollbar-width: none");
   });
 
   test("mobile section nav is hidden on desktop, shown on phones, and its links resolve", () => {

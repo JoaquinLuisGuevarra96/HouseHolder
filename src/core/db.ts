@@ -220,10 +220,19 @@ export async function ensureSchema(db: Db): Promise<void> {
   const statements = SCHEMA_SQL.split(";")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-  for (const stmt of statements) {
-    await db.prepare(stmt).run();
+  // D1 (and the local shim) can run the whole schema in one batched round trip
+  // instead of one statement per network call. This matters most on a cold
+  // isolate, where ensureSchema runs before the first response.
+  if (typeof db.batch === "function") {
+    await db.batch(statements.map((sql) => ({ sql })));
+  } else {
+    for (const stmt of statements) {
+      await db.prepare(stmt).run();
+    }
   }
   // Migrations for existing databases: add columns introduced after v1.
+  // These stay individual so a duplicate-column error cannot roll back the
+  // schema batch above.
   const migrations = [
     "ALTER TABLE tasks ADD COLUMN recurrence TEXT",
     "ALTER TABLE expenses ADD COLUMN recurrence TEXT",

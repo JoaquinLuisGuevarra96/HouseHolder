@@ -43,6 +43,7 @@ export async function handle(req: Request): Promise<Response> {
     origin,
     resendApiKey: process.env.RESEND_API_KEY,
     resendFrom: process.env.RESEND_FROM,
+    backupToken: process.env.BACKUP_TOKEN,
     files: createFileStorage(resolve(process.cwd(), "data", "receipts")),
   });
 }
