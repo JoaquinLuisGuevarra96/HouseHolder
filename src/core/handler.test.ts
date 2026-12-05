@@ -50,6 +50,25 @@ describe("handler (in-memory)", () => {
     expect(r3.status).toBe(200);
   });
 
+  test("GET /api/households exposes a parseable Server-Timing header", async () => {
+    const owner: TestUser = { sub: "owner", email: "owner@example.com" };
+    const res = await handle(new Request(`${ORIGIN}/api/households`), { db, auth: { getUser: async () => owner }, origin: ORIGIN });
+    expect(res.status).toBe(200);
+    const timing = res.headers.get("Server-Timing");
+    expect(timing).toBeTruthy();
+    const metrics = new Map(
+      (timing as string).split(",").map((part) => {
+        const match = part.trim().match(/^([a-z]+);dur=([\d.]+)$/);
+        if (!match) throw new Error(`unparseable Server-Timing part: ${part}`);
+        return [match[1], Number(match[2])] as const;
+      }),
+    );
+    for (const name of ["auth", "db", "ensure", "total"]) {
+      expect(metrics.has(name)).toBe(true);
+      expect(Number.isFinite(metrics.get(name))).toBe(true);
+    }
+  });
+
   test("task lifecycle", async () => {
     const owner: TestUser = { sub: "owner" };
     await request("/api/me", owner);

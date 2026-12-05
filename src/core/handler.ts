@@ -770,34 +770,34 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     // the ensureDefaultHousehold round trip on the common request. Provision the
     // personal household only when the list is empty (first use).
     let dbMs = 0;
+    let ensureMs = 0;
+    let provisioned = false;
+    let households: unknown[];
     const firstStart = performance.now();
     const first = await householdQuery.bind(user.sub).all();
     dbMs += performance.now() - firstStart;
-    if ((first.results || []).length > 0) {
-      const totalMs = performance.now() - requestStart;
-      return json(
-        { households: first.results || [] },
-        200,
-        {
-          ...PRIVATE,
-          "Server-Timing": `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${totalMs.toFixed(1)}`,
-        },
-      );
+    households = first.results || [];
+    if (households.length === 0) {
+      const ensureStart = performance.now();
+      await ensureDefaultHousehold(db, user.sub);
+      ensureMs = performance.now() - ensureStart;
+      provisioned = true;
+      const secondStart = performance.now();
+      const second = await householdQuery.bind(user.sub).all();
+      dbMs += performance.now() - secondStart;
+      households = second.results || [];
     }
-    const ensureStart = performance.now();
-    await ensureDefaultHousehold(db, user.sub);
-    const ensureMs = performance.now() - ensureStart;
-    const secondStart = performance.now();
-    const second = await householdQuery.bind(user.sub).all();
-    dbMs += performance.now() - secondStart;
     const totalMs = performance.now() - requestStart;
+    const timings = [
+      `auth;dur=${authMs.toFixed(1)}`,
+      `db;dur=${dbMs.toFixed(1)}`,
+    ];
+    if (provisioned) timings.push(`ensure;dur=${ensureMs.toFixed(1)}`);
+    timings.push(`total;dur=${totalMs.toFixed(1)}`);
     return json(
-      { households: second.results || [] },
+      { households },
       200,
-      {
-        ...PRIVATE,
-        "Server-Timing": `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, ensure;dur=${ensureMs.toFixed(1)}, total;dur=${totalMs.toFixed(1)}`,
-      },
+      { ...PRIVATE, "Server-Timing": timings.join(", ") },
     );
   }
 
