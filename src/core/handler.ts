@@ -760,14 +760,19 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     if (!user) return unauthorized();
     // Ensure a personal household exists so a first-time user never sees an
     // empty list (mirrors /api/me; avoids a client-side race on fresh DBs).
+    const householdQuery = db.prepare(
+      "SELECT h.id, h.name, h.currency, h.timezone, h.week_start, m.role FROM households h JOIN memberships m ON m.household_id = h.id WHERE m.user_id = ? AND m.active = 1",
+    );
+    // Fast path: an existing member already has at least one household, so skip
+    // the ensureDefaultHousehold round trip on the common request. Provision the
+    // personal household only when the list is empty (first use).
+    const first = await householdQuery.bind(user.sub).all();
+    if ((first.results || []).length > 0) {
+      return json({ households: first.results || [] }, 200, PRIVATE);
+    }
     await ensureDefaultHousehold(db, user.sub);
-    const res = await db
-      .prepare(
-        "SELECT h.id, h.name, h.currency, h.timezone, h.week_start, m.role FROM households h JOIN memberships m ON m.household_id = h.id WHERE m.user_id = ? AND m.active = 1",
-      )
-      .bind(user.sub)
-      .all();
-    return json({ households: res.results || [] }, 200, PRIVATE);
+    const second = await householdQuery.bind(user.sub).all();
+    return json({ households: second.results || [] }, 200, PRIVATE);
   }
 
   // Household settings (owner only) + data export.
