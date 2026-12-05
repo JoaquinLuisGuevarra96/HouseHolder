@@ -113,6 +113,32 @@ describe("GET /api/backup (NFR-008)", () => {
     expect(new TextDecoder().decode((entries.get(fresh) as Entry).body)).toBe(body);
   });
 
+  test("includes legacy (pre-prefix) receipt keys in inventory and object fetch", async () => {
+    const legacyKey = "legacy-uuid-key";
+    const hid = "personal-legacy";
+    await db.prepare("INSERT INTO households (id, name, created_by) VALUES (?, ?, ?)").bind(hid, "Legacy", "legacy-user").run();
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role, active) VALUES (?, ?, ?, 1)").bind(hid, "legacy-user", "owner").run();
+    await db.prepare("INSERT INTO categories (household_id, name, is_default) VALUES (?, ?, 1)").bind(hid, "Food").run();
+    const cat = (await db.prepare("SELECT id FROM categories WHERE household_id = ?").bind(hid).first()) as any;
+    await db.prepare(
+      "INSERT INTO expenses (household_id, amount_cents, category_id, date, payer_id, split_method, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).bind(hid, 100, cat.id, "2026-12-02", "legacy-user", "equal", "legacy-user").run();
+    const exp = (await db.prepare("SELECT id FROM expenses WHERE household_id = ?").bind(hid).first()) as any;
+    await files.put(legacyKey, new Uint8Array([9, 9]), "image/png");
+    await db.prepare(
+      "INSERT INTO receipts (household_id, expense_id, r2_key, filename, content_type, size_bytes, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    ).bind(hid, exp.id, legacyKey, "legacy.png", "image/png", 2, "legacy-user").run();
+
+    const res = await get("/api/backup", { backupToken: TOKEN }, bearer());
+    expect(res.status).toBe(200);
+    const snapshot = (await res.json()) as any;
+    expect(snapshot.r2.some((o: any) => o.key === legacyKey && o.size === 2)).toBe(true);
+
+    const obj = await get(`/api/backup/object?key=${encodeURIComponent(legacyKey)}`, { backupToken: TOKEN }, bearer());
+    expect(obj.status).toBe(200);
+    expect([...new Uint8Array(await obj.arrayBuffer())]).toEqual([9, 9]);
+  });
+
   test("prunes stored snapshots to the newest seven", async () => {
     for (const day of ["01", "02", "03", "04", "05", "06", "07", "08"]) {
       await files.put(`backups/2026-11-${day}T030000Z.json`, new Uint8Array([1]), "application/json");

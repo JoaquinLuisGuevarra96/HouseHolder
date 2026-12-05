@@ -623,7 +623,13 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
     if (path === "/api/backup/object") {
       const key = url.searchParams.get("key") || "";
-      if (!key.startsWith(RECEIPT_PREFIX) || key.includes("..")) return validation("key must be a receipt object");
+      if (key.includes("..")) return validation("key must be a receipt object");
+      // New uploads live under receipts/; legacy rows may still use a bare UUID
+      // key, so also accept any key recorded in the receipts table.
+      const known = key.startsWith(RECEIPT_PREFIX)
+        ? true
+        : !!(await db.prepare("SELECT 1 FROM receipts WHERE r2_key = ?").bind(key).first());
+      if (!known) return validation("key must be a receipt object");
       if (!ctx.files) return notFound();
       const obj = await ctx.files.get(key);
       if (!obj) return notFound();
@@ -648,6 +654,28 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       counts[table] = rows.length;
     }
     const r2 = await ctx.files.list(RECEIPT_PREFIX);
+    // Compatibility: receipts uploaded before the receipts/ prefix change may
+    // still be keyed by a bare UUID. Surface them in the inventory too, using
+    // the stored metadata, so they are not silently omitted from backups.
+    const legacyRows = (await db.prepare("SELECT r2_key, size_bytes, content_type, created_at FROM receipts").all()).results || [];
+    const seen = new Set(r2.map((o) => o.key));
+    for (const row of legacyRows as any[]) {
+      if (typeof row.r2_key === "string" && !row.r2_key.startsWith(RECEIPT_PREFIX) && !seen.has(row.r2_key)) {
+        r2.push({
+          key: row.r2_key,
+          size: Number(row.size_bytes ?? 0),
+          uploaded: row.created_at
+            ? new Date(
+                String(row.created_at).includes("T")
+                  ? String(row.created_at)
+                  : String(row.created_at).replace(" ", "T") + "Z",
+              ).toISOString()
+            : undefined,
+          contentType: row.content_type || undefined,
+        });
+        seen.add(row.r2_key);
+      }
+    }
     const snapshot = { meta: { generated_at: new Date().toISOString(), counts }, tables, r2 };
     const body = JSON.stringify(snapshot);
     const bytes = new TextEncoder().encode(body);
@@ -2396,7 +2424,9 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       return validation("file must be an image or PDF");
     }
     const buf = new Uint8Array(await file.arrayBuffer());
-    const key = crypto.randomUUID();
+    // Store under receipts/ so the backup inventory (FILES.list("receipts/"))
+    // and GET /api/backup/object can find it. The UUID keeps the key unique.
+    const key = `receipts/${crypto.randomUUID()}`;
     const storage = getFileStorage(ctx);
     await storage.put(key, buf, contentType);
     const info = await db

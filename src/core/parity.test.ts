@@ -94,7 +94,7 @@ function normalize(value: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
       if (key === "id" && typeof val === "string" && (UUID.test(val) || /^household-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val))) out[key] = "<token>";
-      else if (key === "r2_key" && typeof val === "string" && UUID.test(val)) out[key] = "<key>";
+      else if (key === "r2_key" && typeof val === "string" && (UUID.test(val) || /^receipts\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val))) out[key] = "<key>";
       else if (key.endsWith("_at") && val !== null) out[key] = "<time>";
       else out[key] = normalize(val);
     }
