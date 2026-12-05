@@ -3,10 +3,28 @@
 <!-- Artifact link: /#artifact=01a237dc-23a6-74a4-ac1d-7d61ee256b46 -->
 
 # HouseHolder — Requirements Analysis (v2.0)
+<!-- doc-lint: owns none — V2 adds no new IDs and restates the V1 IDs it carries forward -->
 
-**Status:** Draft for review (V2 scope locked 2026-12-02).
-**Source:** `docs/requirements.md` (v0.1, rev 6); `docs/design.md` (v0.2); `docs/traceability.md` (rev 5); `TODO.md` (agile lifecycle); user scope decisions recorded in §5.1 (this doc).
-**Owner:** Joaquin (project lead). **Date:** 2026-12-02.
+**Status:** **V2 closed (V2.0, 2026-12-05).** Evaluation: §9.
+**Source:** `docs/requirements.md` (v0.1, rev 6; V1 evaluation §9); `docs/design.md` (v0.2); `docs/traceability.md` (rev 5); `TODO.md` (agile lifecycle); user scope decisions recorded in §5.1 (this doc).
+**Owner:** Joaquin (project lead). **Date:** 2026-12-02. **Finalized:** 2026-12-05.
+
+---
+
+## 0. Predecessor gate (V1 → V2)
+
+**Predecessor:** V1.0, verdict "Complete with accepted deviations" (`docs/requirements.md` §9).
+
+| V1 evaluation finding | Handling in V2 |
+|---|---|
+| Deferred modules (budget, inventory, calendar, receipts, notifications) | Became V2 in-scope requirements (§1.2) |
+| FR-005 multi-household switching confirmed | Carried forward, unchanged |
+| Timezone/date correctness risk | Acceptance criteria added to FR-023, FR-041 and FR-042 |
+| NFR-003 performance deviation | Carried as an accepted deviation and re-measured in §9 |
+| NFR-010 i18n deferred | Kept Won't |
+| Consumer-grade UI gap | Not V2 scope → deferred to V3 (§9.4) |
+
+**Gate note:** V2 requirements were drafted on 2026-12-02, before V1's Evaluation record existed (written 2026-12-05); the gate above is recorded retroactively from V1's closeout evidence. The same retroactive record was made for V2→V3 (`docs/requirements-v3.md` §0); gates are explicit from here on.
 
 ---
 
@@ -194,8 +212,57 @@ No issue tracker IDs exist yet. Future commits should reference requirement IDs 
 
 ---
 
+## 9. V2 evaluation (2026-12-05)
+
+**Verdict: Complete with accepted deviations.** All V2 Must requirements are implemented and traced; the deviations are the same hosting/i18n items carried from V1.
+
+### 9.1 Exit criteria
+
+| Criterion | Result | Evidence |
+|---|---|---|
+| Budget & expenses FR-020–026 | Met | handler/parity suites: CRUD, categories, four split methods, monthly summary, balances/settlements, budget limits, bill advance retirement |
+| Inventory & shopping FR-030–032 | Met | handler/parity: item validation, low-stock/expiry flags, shopping list, from-low-stock seed |
+| Calendar & reminders FR-040–042 | Met | handler/parity: events, range filter, reminder due in the household timezone, advance retirement |
+| Receipts FR-060 | Met | handler/worker/parity plus filesystem shim: upload 201, byte download, delete permissions |
+| Notifications FR-070 | Met | create on task assignment, expense split (including added participants), low-stock, reminder and invite; unread count, mark read, read-all |
+| Carried V1 scope | Met (regression) | household and task suites still green |
+| NFR-001/NFR-002 | Met | 401/403, foreign-origin 403 and cross-household isolation in all suites; live two-account smoke on the preview 2026-12-04 (403/404 both directions) |
+| NFR-005/NFR-006 | Met (post-hoc) | evidence came from the V3 audits: impeccable 0 findings (3 passes), contrast measured in both themes, 375 px no horizontal overflow, keyboard order verified |
+| NFR-007 | Met | export extended to expenses, inventory and calendar (handler test) |
+| NFR-009 | Met | audit rows for expense create/update/void and settlement create/delete |
+| NFR-003 | **Not met** | warm ≈0.6 s / cold ≈6.7 s vs <500 ms p95; documented D1 floor |
+| NFR-004/NFR-008 | **Unverified** | no uptime monitor, no restore drill |
+| NFR-010 | **Deferred** | English only |
+| Suite | Met | `DB_PATH=:memory: bun test` → 134 pass / 0 fail / 722 expect across 5 files (2026-12-05) |
+
+### 9.2 Accepted deviations
+
+NFR-003, NFR-004, NFR-008 and NFR-010, with the same rationale, owners and target versions as `docs/requirements.md` §9.2. Nothing new was accepted for V2.
+
+### 9.3 Defects found and fixed during V2
+
+| Defect | Fix |
+|---|---|
+| Advancing a recurring bill/event left the source recurring → duplicate instance and a reminder that kept reappearing | Source is retired; the copy owns the recurrence (`646b1ad`, FR-023/FR-042) |
+| Members added to an expense by an edit were never notified | Split-diff notification (FR-070) |
+| `/api/households` GET did not ensure the default household → "No household available" on a cold first load | `ensureDefaultHousehold` on GET (`0bc541f`, FR-001) |
+
+### 9.4 Findings handed to V3
+
+- The functional UI met the API but not a consumer-grade standard → V3 scope: design system, theming, responsive layouts, accessibility (NFR-011–014 after renumbering).
+- Remaining verification gaps: 375 px visual check of new UI components; real-data screen-reader pass.
+- NFR-003 remains an accepted deviation; V3 was constrained to no backend surface (NFR-014).
+
+### 9.5 Process findings
+
+- V2 modules were delivered as topic branches, each reviewed against `perf/v2` — the intended pattern.
+- V2 requirements engineering skipped the formal substeps introduced later in `AGENTS.md` §12.1 (no benchmarking, SWOT or empathy-map artifact); V2's §9.4 evaluation findings are the input V3's requirements actually used.
+- The V2→V3 transition also ran before a written V2 Evaluation; V3's §0 now records the gate. V3 development commits landed on `release/v2` instead of a V3 branch — branch isolation should resume for the remainder of V3.
+
+---
+
 ## Proposals (optional, for later)
 
-- Requirements-traceability matrix update for V2 (extend `docs/traceability.md`).
-- Design doc update for V2 (new entities: Expense, InventoryItem, ShoppingListItem, CalendarEvent, Notification, Receipt).
-- Walking skeleton for V2: one module end-to-end (Budget recommended first, since receipts depend on it).
+- Requirements-traceability matrix update for V2 (extend `docs/traceability.md`). *(done)*
+- Design doc update for V2 (new entities: Expense, InventoryItem, ShoppingListItem, CalendarEvent, Notification, Receipt). *(done — `docs/design.md` §3)*
+- Walking skeleton for V2: one module end-to-end (Budget recommended first, since receipts depend on it). *(done — Budget first, receipts after)*

@@ -2,11 +2,34 @@
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231ab-e733-7f18-ad88-e2388a4f6eba -->
 
-# HouseHolder — Requirements Analysis (v0.1 draft)
+# HouseHolder — Requirements Analysis (v0.1 draft, finalized for V1.0)
+<!-- doc-lint: owns FR-001..006, FR-010..015, FR-020..026, FR-030..034, FR-040..043, FR-050..052, FR-060..062, FR-070..072, NFR-001..010 -->
 
-**Status:** Draft for review. Assumptions are tagged `assumed — confirm`.
-**Source:** User request "I want to start requirements analysis for HouseHolder (working title)"; `README.md`; `TODO.md` (agile lifecycle, phase 1 = Requirements Analysis).
-**Owner:** Joaquin (project lead). **Date:** 2026-12-01.
+**Status:** **V1 closed (V1.0, 2026-12-05).** The 2026-12-01 draft is retained below for history; §0 is the authoritative V1 release record and supersedes the draft scope in §1.2.1 and §6 where they differ. Evaluation: §9.
+**Source:** User request "I want to start requirements analysis for HouseHolder (working title)"; `README.md`; `TODO.md` (agile lifecycle, phase 1 = Requirements Analysis); `docs/post-assessment.md` and `TODO.md` post-work notes (evaluation evidence).
+**Owner:** Joaquin (project lead). **Date:** 2026-12-01. **Finalized:** 2026-12-05.
+
+---
+
+## 0. V1 release record (authoritative, 2026-12-05)
+
+### 0.1 Predecessor gate
+
+V1 is the first iteration, so no predecessor evaluation exists to cite. Requirements came from the initial user request and `README.md`. The formal substeps in `AGENTS.md` §12.1 (stakeholder map, empathy map, personas, benchmarking, SWOT) were introduced on 2026-12-05, after V1; V1 has only the lightweight versions recorded in §2 (personas) and §7 (risks). That gap is recorded in §9.3 and was closed from V2 onward.
+
+### 0.2 Scope shipped (V1.0, 2026-12-02)
+
+- Household & members: FR-001…FR-006.
+- Tasks & chores: FR-010…FR-013.
+- Non-functional: NFR-001, NFR-002, NFR-007 and NFR-009 verified; NFR-005 and NFR-006 verified post-hoc by the V3 audits; NFR-003, NFR-004 and NFR-008 accepted with a deviation (see §9); NFR-010 deferred.
+- Everything else in §3 is Won't for V1. Budget, inventory and calendar moved to V2 (2026-12-02, §5.1 decision 8); notifications likewise (decision 7). Release priorities are in §6.
+
+### 0.3 Definition of Done (applies to every version)
+
+1. Every Must requirement is implemented and traced to a passing test or a recorded manual-evidence note.
+2. Every in-scope NFR is measured, or a deviation is accepted with rationale and a target version.
+3. Requirements, design, traceability and `TODO.md` are consistent with shipped behavior.
+4. The Evaluation verdict is recorded, and the next version's requirements cite it.
 
 ---
 
@@ -160,24 +183,27 @@ Priority uses MoSCoW: **M** Must, **S** Should, **C** Could, **W** Won't (this r
 
 ---
 
-## 6. Prioritization summary (MoSCoW)
+## 6. Prioritization summary (V1 release, authoritative)
 
-| Module | Must | Should | Could | Won't |
-|---|---|---|---|---|
-| Household & members | FR-001..004,006 | FR-005 | — | — |
-| Tasks & chores | FR-010..012 | FR-013 | FR-014,015 | — |
-| Budget & expenses | FR-020..022,024,025 | FR-023 | FR-026 | — |
-| Inventory & shopping | FR-030,032 | FR-031 | FR-033 | FR-034 |
-| Calendar & reminders | FR-040 | FR-041,042 | FR-043 | — |
-| Maintenance | — | — | FR-050,051,052 | — (deferred) |
-| Documents | FR-060 | FR-061,062 | — | — |
-| Notifications | — | — | — | FR-070–072 (deferred to v2) |
+Updated 2026-12-05 to the released scope (the 2026-12-01 draft listed the full vision and is retained in §3 for the ID registry only).
+
+| Module | Must | Should | Won't (V1) |
+|---|---|---|---|
+| Household & members | FR-001, FR-002, FR-003, FR-004, FR-006 | FR-005 | — |
+| Tasks & chores | FR-010, FR-011, FR-012 | FR-013 | FR-014, FR-015 |
+| Budget & expenses | — | — | FR-020…FR-026 |
+| Inventory & shopping | — | — | FR-030…FR-034 |
+| Calendar & reminders | — | — | FR-040…FR-043 |
+| Maintenance | — | — | FR-050…FR-052 |
+| Documents & receipts | — | — | FR-060…FR-062 |
+| Notifications | — | — | FR-070…FR-072 |
+| Non-functional | NFR-001, NFR-002, NFR-005, NFR-006, NFR-007 | NFR-003, NFR-004, NFR-008, NFR-009 | NFR-010 |
 
 ---
 
 ## 7. Risks & open questions
 
-Open questions: all resolved 2026-12-01 (see §5.1 Decisions log). Decisions: v1 = Tasks, Budget, Inventory, Calendar (+ household/members, in-app notifications); multi-household switching = yes; monetization = free; offline = no; English only; no compliance scope.
+Open questions: all resolved 2026-12-01 (see §5.1 Decisions log). Decisions: v1 = Tasks + households/members only (decision 8); Budget, Inventory, Calendar, receipts and in-app notifications deferred to V2; multi-household switching = yes; monetization = free; offline = no; English only; no compliance scope.
 
 Remaining unknowns: none for v1. Re-open only if scope changes.
 
@@ -200,8 +226,51 @@ No issue tracker IDs exist yet (repo has none). Future commits should reference 
 
 ---
 
+## 9. V1 evaluation (2026-12-05)
+
+**Verdict: Complete with accepted deviations.** V1 delivered the locked scope (households/members + tasks) and is closed; the deviations below are recorded, owned, and carried into the backlog rather than dropped.
+
+### 9.1 Exit criteria
+
+| Criterion | Result | Evidence |
+|---|---|---|
+| All Must FRs implemented | Met | FR-001–004, FR-006, FR-010–012 traced to `handler.test.ts`, `parity.test.ts`, `worker.test.ts` (`docs/traceability.md`) |
+| Should FRs delivered | Met | FR-005 (multi-household switch) and FR-013 (filters) implemented and tested |
+| Security/isolation NFRs | Met | NFR-001/NFR-002: 401/403, foreign-origin 403 and cross-household tests in all suites; live two-account isolation on the preview 2026-12-04 (403 on sub-resources, 404 on the household, both directions) |
+| Data export and audit NFRs | Met | NFR-007 JSON/CSV export; NFR-009 audit rows (handler tests) |
+| Accessibility and responsive NFRs | Met (post-hoc) | NFR-005/NFR-006 evidence came from the V3 audits (impeccable 0 findings, contrast measurements, 375 px no horizontal overflow, keyboard order) rather than at V1 exit |
+| Performance NFR-003 | **Not met** | Warm p95 ≈ 0.6 s and cold start ≈ 6.7 s on the preview vs the <500 ms p95 target; D1/network floor (`TODO.md`, 2026-12-03/04) |
+| Availability/backup NFR-004/NFR-008 | **Unverified** | Ops/hosting responsibility; no uptime monitor and no restore drill performed |
+| i18n NFR-010 | **Deferred** | English only; strings not externalized |
+| Docs consistent | Met | This record; requirements/design/traceability/TODO reconciled 2026-12-05 |
+
+### 9.2 Accepted deviations
+
+| ID | Deviation | Rationale | Target |
+|---|---|---|---|
+| NFR-003 | p95 <500 ms not met (warm ≈0.6 s, cold ≈6.7 s) | D1 round-trip floor plus cold start; batched-read optimization measured and reverted (regressed local p95) | Measure before/after a V4+ optimization |
+| NFR-004 | No uptime monitoring | Hosting-dependent; no monitor configured | Monitoring phase, next version |
+| NFR-008 | No backup/restore drill | Host-managed D1; no drill performed | Ops task, next version |
+| NFR-010 | i18n not externalized | English-only product decision; no localization demand | V4+ backlog |
+| FR-001 AC "create in <3 steps", FR-005 AC "switch <1 s" | Verified functionally, not measured | No timing harness; the flows exist | V3 UX review / V4 instrumentation |
+
+### 9.3 Process findings (V1 lifecycle compliance)
+
+- Requirements → Design → Development → Testing → Deployment ran in order with artifacts, but **Evaluation was written only on 2026-12-05**, after V2 requirements (2026-12-02) and V2 development had started. The V1→V2 transition therefore ran from Testing/Deployment activity instead of a recorded Evaluation; this record closes the gap retroactively and V2's requirements now cite it.
+- Requirements engineering lacked the formal substeps (stakeholder map, empathy map, benchmarking, SWOT); only personas (§2) and risks (§7) exist. Applied from V2 onward.
+- Deployment and Monitoring: the preview was verified 2026-12-02; no monitoring was configured.
+
+### 9.4 Findings handed to V2
+
+- Deferred modules became V2 scope: budget/expenses, inventory/shopping, calendar/reminders, receipts, in-app notifications (FR-020–026, FR-030–032, FR-040–042, FR-060, FR-070).
+- Multi-household switching (FR-005) confirmed in use → kept unchanged.
+- Timezone/date correctness identified as a risk → became acceptance criteria for FR-023, FR-041 and FR-042.
+- Consumer-grade UI/UX gap observed → later became V3 scope.
+
+---
+
 ## Proposals (optional, for later)
 
 - Add `docs/requirements.md` mirror for git traceability. *(done)*
-- Requirements-traceability matrix linking FR/NFR IDs to future test cases.
-- Define a v1 "walking skeleton" (one module end-to-end) to de-risk architecture.
+- Requirements-traceability matrix linking FR/NFR IDs to future test cases. *(done — `docs/traceability.md`)*
+- Define a v1 "walking skeleton" (one module end-to-end) to de-risk architecture. *(done)*

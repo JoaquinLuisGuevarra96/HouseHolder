@@ -4,7 +4,7 @@
 
 # HouseHolder — Requirements Traceability Matrix (v0.2, V2)
 
-**Source:** `docs/requirements-v2.md` (V2), `docs/requirements.md` (v0.1, rev 6). **Status:** v1 = Tasks + households/members (shipped); V2 = Budget, Inventory, Calendar, receipts, in-app notifications (implemented; consumer UI polish deferred to a later version).
+**Source:** `docs/requirements-v2.md` (V2, §9), `docs/requirements-v3.md` (V3), `docs/requirements.md` (v0.1, §9). **Status (2026-12-05):** V1 closed (complete with accepted deviations); V2 closed (same verdict); V3 in progress (Testing partial, Evaluation not started). V3 NFRs are NFR-011–014 after the 2026-12-05 renumbering (they were drafted as NFR-007–010, which collided with the data-export/backup/audit/i18n IDs).
 
 Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e tags in brackets).
 
@@ -88,6 +88,10 @@ Columns: **Req ID** | **Module** | **Planned test cases** (unit/integration/e2e 
 | NFR-008 | backup | [ops] restore drill |
 | NFR-009 | audit | [int] membership/role/expense changes logged |
 | NFR-010 | i18n | deferred (English only V2) |
+| NFR-011 | ui.theme | [manual] toggle switches + persists; `prefers-color-scheme` fallback; no FOUC |
+| NFR-012 | ui/responsive | [manual] no horizontal overflow 320–1440px; mobile section nav reachable |
+| NFR-013 | a11y | [manual] impeccable/axe 0 findings; contrast ≥4.5:1 in both themes; keyboard order; live regions |
+| NFR-014 | perf | [manual] CSS-only theming, no framework or build step; initial render unchanged |
 
 ## Coverage by existing tests
 
@@ -131,17 +135,27 @@ Tests: `src/core/parity.test.ts` (Bun↔D1 parity), `src/worker/worker.test.ts` 
 | FR-001 | Covered | create household endpoint + UI (2026-12-02); settings now also editable |
 | FR-006 | Covered | PATCH /api/households/:hid + settings UI (2026-12-02) |
 | FR-011 | Covered | recurrence daily/weekly/monthly; next instance on completion (2026-12-02) |
-| NFR-003 | Not covered | not measured (perf) |
-| NFR-004 | Not covered | ops (uptime) |
-| NFR-005 | Not covered | a11y audit pending |
-| NFR-006 | Not covered | mobile smoke pending |
-| NFR-007 | Covered | JSON/CSV export endpoint + UI (2026-12-02) |
-| NFR-008 | Not covered | ops (restore drill) |
-| NFR-009 | Covered | audit_log table + writes on role/remove/invite/settings (2026-12-02) |
-| NFR-010 | Not covered | i18n not externalized |
+| NFR-003 | Not met (accepted) | measured warm ≈0.6 s / cold ≈6.7 s vs <500 ms p95; deviation accepted (`docs/requirements.md` §9.2) |
+| NFR-004 | Unverified (accepted) | no uptime monitor configured |
+| NFR-005 | Covered (post-hoc) | V3 a11y audit: impeccable 0 findings, contrast measured, keyboard order |
+| NFR-006 | Covered (post-hoc) | V3: no horizontal overflow at 375 px; mobile section nav |
+| NFR-007 | Covered | JSON/CSV export incl. expenses, inventory and calendar |
+| NFR-008 | Unverified (accepted) | no restore drill performed |
+| NFR-009 | Covered | audit_log writes on membership/role/invite/settings plus expense and settlement changes |
+| NFR-010 | Deferred (Won't) | i18n not externalized |
+| NFR-011…014 | Partial | V3 theming/responsive/a11y/perf evidence in "V3 coverage" below; evaluation pending |
 
 ---
 
 **Tier scope (mission "Do tier 1 and 2"):** Tier 1 = FR-070 (in-app notifications); Tier 2 = FR-023 (recurring bills). Both implemented and tested 2026-12-03.
 
-**Coverage note:** 47 FR/NFR IDs mapped (37 FR + 10 NFR). v1 in scope (shipped): household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope (in progress): FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072. NFR-010 deferred (English only V2). The V2 budget module (FR-020–FR-026) is implemented and tested (2026-12-03), including expense list filters and guarded custom-category deletion; inventory and calendar are implemented and tested (2026-12-03); notifications (FR-070) implemented and tested (2026-12-03); receipts (FR-060) implemented and tested (2026-12-03) with automated handler, Worker, and parity coverage. V2 functional scope is complete; the consumer-grade UI/theme pass is deferred to a later version (tracked in `TODO.md`).
+**Coverage note (2026-12-05):** 51 FR/NFR IDs mapped (37 FR + 14 NFR). V1 in scope and closed: household & members + tasks (10 FR: FR-001–FR-006, FR-010–FR-013) + NFR-001/NFR-002/NFR-007/NFR-009. V2 in scope and closed: FR-020–FR-026, FR-030–FR-032, FR-040–FR-042, FR-060, FR-070 (15 FR) + NFR-003–NFR-006, NFR-008–NFR-009 extensions. V3 in progress: NFR-011–NFR-014. Deferred: FR-014, FR-015, FR-033, FR-034, FR-043, FR-050–052, FR-061, FR-062, FR-071, FR-072 and NFR-010. Automated evidence: `DB_PATH=:memory: bun test` → 134 pass / 0 fail / 722 expect across 5 files (2026-12-05).
+
+## V3 coverage (in progress)
+
+| Req | Evidence | Status |
+|---|---|---|
+| NFR-011 | persisted `hh-theme` toggle and `data-theme`; head script prevents FOUC; manual light/dark check; automated token parity and persistence checks in `src/server/ui.test.ts` | Verified |
+| NFR-012 | 375 px no-overflow check (before the newest nav/validation increment); mobile section nav + scroll-spy; automated viewport, overflow-guard and nav-target checks in `src/server/ui.test.ts` | Partial — recheck 375 px |
+| NFR-013 | impeccable 0 findings (desktop + 390×844, signed-out and unhidden authenticated); contrast muted 5.57/7.49, error 4.58/6.67, links 8.99/7.75; labels/aria-live/aria-describedby; keyboard order; automated contrast (13 token pairs per theme), role/live-region, accessible-name and tabindex checks in `src/server/ui.test.ts` | Partial — real-data screen-reader pass pending |
+| NFR-014 | CSS-only theming; no framework or build step; `app.js` stays vanilla; automated check that the page loads no external script in `src/server/ui.test.ts` | Verified |

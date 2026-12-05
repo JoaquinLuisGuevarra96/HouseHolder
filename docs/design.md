@@ -4,7 +4,7 @@
 
 # HouseHolder — Design (v0.3, Tasks + V2)
 
-**Source:** `docs/requirements-v2.md` (V2), `docs/requirements.md` (v0.1, rev 6), `docs/traceability.md`. **Phase:** Design (agile step 2). **Scope:** v1 = Tasks + households/members (shipped); V2 = Budget & expenses, Inventory & shopping, Shared calendar & reminders, receipts, in-app notifications (in progress). Maintenance, email/push, doc-vault extras remain deferred.
+**Source:** `docs/requirements-v3.md` (V3), `docs/requirements-v2.md` (V2, §9), `docs/requirements.md` (v0.1, §9), `docs/traceability.md`. **Phase:** Design (agile step 2). **Scope (2026-12-05):** V1 = Tasks + households/members (shipped, closed); V2 = Budget & expenses, Inventory & shopping, Shared calendar & reminders, receipts, in-app notifications (shipped, closed); V3 = consumer-grade UI (§12, in development, no backend changes). Maintenance, email/push, doc-vault extras remain deferred.
 
 ---
 
@@ -213,7 +213,7 @@ Maintenance (FR-050–052), email/push (FR-071/072), doc tag/search/link (FR-061
 
 ## 11. Traceability
 
-Design elements map to FR/NFR IDs in `docs/requirements-v2.md` (V2) and `docs/requirements.md` (v1), and to tests in `docs/traceability.md` and the suite (`src/core/parity.test.ts`, `src/worker/worker.test.ts`, `src/server/tasks.test.ts`). V2 modules are outside the current test plan until implemented.
+Design elements map to FR/NFR IDs in `docs/requirements-v3.md` (V3: NFR-011–014), `docs/requirements-v2.md` (V2) and `docs/requirements.md` (V1), and to tests in `docs/traceability.md` and the suite (`src/core/handler.test.ts`, `src/core/parity.test.ts`, `src/worker/worker.test.ts`, `src/server/tasks.test.ts`). V1 and V2 modules are implemented and covered; V3 has no backend surface, so its traceability is the NFR-011–014 evidence rows.
 
 ---
 
