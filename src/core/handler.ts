@@ -756,7 +756,10 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
 
   // /api/households
   if (path === "/api/households" && method === "GET") {
+    const requestStart = performance.now();
+    const authStart = requestStart;
     const user = await getUser();
+    const authMs = performance.now() - authStart;
     if (!user) return unauthorized();
     // Ensure a personal household exists so a first-time user never sees an
     // empty list (mirrors /api/me; avoids a client-side race on fresh DBs).
@@ -766,13 +769,36 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     // Fast path: an existing member already has at least one household, so skip
     // the ensureDefaultHousehold round trip on the common request. Provision the
     // personal household only when the list is empty (first use).
+    let dbMs = 0;
+    const firstStart = performance.now();
     const first = await householdQuery.bind(user.sub).all();
+    dbMs += performance.now() - firstStart;
     if ((first.results || []).length > 0) {
-      return json({ households: first.results || [] }, 200, PRIVATE);
+      const totalMs = performance.now() - requestStart;
+      return json(
+        { households: first.results || [] },
+        200,
+        {
+          ...PRIVATE,
+          "Server-Timing": `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, total;dur=${totalMs.toFixed(1)}`,
+        },
+      );
     }
+    const ensureStart = performance.now();
     await ensureDefaultHousehold(db, user.sub);
+    const ensureMs = performance.now() - ensureStart;
+    const secondStart = performance.now();
     const second = await householdQuery.bind(user.sub).all();
-    return json({ households: second.results || [] }, 200, PRIVATE);
+    dbMs += performance.now() - secondStart;
+    const totalMs = performance.now() - requestStart;
+    return json(
+      { households: second.results || [] },
+      200,
+      {
+        ...PRIVATE,
+        "Server-Timing": `auth;dur=${authMs.toFixed(1)}, db;dur=${dbMs.toFixed(1)}, ensure;dur=${ensureMs.toFixed(1)}, total;dur=${totalMs.toFixed(1)}`,
+      },
+    );
   }
 
   // Household settings (owner only) + data export.
