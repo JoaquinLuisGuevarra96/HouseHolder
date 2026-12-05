@@ -29,8 +29,8 @@ beforeAll(async () => {
   // never from a developer's local .env.
   proxy = await getPlatformProxy({ configPath: "./wrangler.toml", persist: false, envFiles: [] });
   env = proxy.env;
-  await ensureSchema(env.DB);
   db = wrapDb(env.DB);
+  await ensureSchema(db);
 }, 60000);
 
 afterAll(async () => {

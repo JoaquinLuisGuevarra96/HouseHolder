@@ -38,7 +38,19 @@ export default {
     const { auth, origin } = cachedAuth(env);
 
     if (!schemaReady) {
-      schemaReady = ensureSchema(env.DB);
+      // Wrap the raw D1 binding so ensureSchema can batch the schema DDL into a
+      // single round trip (the raw binding's batch takes prepared statements).
+      const schemaDb = {
+        prepare: (sql: string) => env.DB.prepare(sql),
+        async batch(queries: { sql: string; params?: any[] }[]) {
+          const stmts = queries.map((q) => {
+            const stmt = env.DB.prepare(q.sql);
+            return q.params && q.params.length ? stmt.bind(...q.params) : stmt;
+          });
+          return env.DB.batch(stmts);
+        },
+      };
+      schemaReady = ensureSchema(schemaDb as any);
     }
     await schemaReady;
 
