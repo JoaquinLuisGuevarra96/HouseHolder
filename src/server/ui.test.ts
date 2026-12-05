@@ -154,12 +154,39 @@ describe("accessibility wiring (NFR-013)", () => {
     expect(html).not.toMatch(/tabindex="[1-9]/);
     expect(html.match(/<h1\b/g)?.length).toBe(1);
   });
+
+  test("content sits in a main landmark outside the navigation", () => {
+    const start = html.indexOf("<main");
+    const end = html.indexOf("</main>");
+    expect(start).toBeGreaterThan(html.indexOf("</nav>"));
+    expect(end).toBeGreaterThan(start);
+    const main = html.slice(start, end);
+    for (const id of ["settingsSection", "membersSection", "tasksSection", "budgetSection", "inventorySection", "calendarSection", "notificationsSection"]) {
+      expect(main).toContain(`id="${id}"`);
+    }
+  });
+
+  test("notification rows carry human copy and a summary-based action name", () => {
+    expect(appJs).toContain("function notificationText");
+    expect(appJs).not.toContain('n.payload_json || ""');
+    expect(appJs).not.toContain("notification ${n.id}");
+    for (const type of ["task.assigned", "expense.split", "bill.reminder", "inventory.low_stock", "reminder.due"]) {
+      expect(appJs).toContain(type);
+    }
+  });
 });
 
 describe("responsive layout (NFR-012)", () => {
   test("viewport is declared and phone widths cannot scroll sideways", () => {
     expect(html).toContain('name="viewport" content="width=device-width, initial-scale=1"');
     expect(css).toMatch(/@media \(max-width: 640px\) \{[^}]*body \{[^}]*overflow-x: hidden/);
+  });
+
+  test("interactive targets share a 44 px minimum and the nav keeps no native scrollbar", () => {
+    expect(css).toContain("--target: 2.75rem");
+    expect(css).toMatch(/input, select, button \{[^}]*min-height: var\(--target\)/);
+    expect(css).toMatch(/\.section-nav a \{[^}]*min-height: var\(--target\)/);
+    expect(css).toContain("scrollbar-width: none");
   });
 
   test("mobile section nav is hidden on desktop, shown on phones, and its links resolve", () => {
