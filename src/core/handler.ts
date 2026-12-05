@@ -766,39 +766,29 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
     const householdQuery = db.prepare(
       "SELECT h.id, h.name, h.currency, h.timezone, h.week_start, m.role FROM households h JOIN memberships m ON m.household_id = h.id WHERE m.user_id = ? AND m.active = 1",
     );
-    // Fast path: an existing member already has at least one household, so skip
-    // the ensureDefaultHousehold round trip on the common request. Provision the
-    // personal household only when the list is empty (first use).
     let dbMs = 0;
     let ensureMs = 0;
-    let provisioned = false;
-    let households: unknown[];
     const firstStart = performance.now();
     const first = await householdQuery.bind(user.sub).all();
     dbMs += performance.now() - firstStart;
-    households = first.results || [];
+    let households = first.results || [];
     if (households.length === 0) {
       const ensureStart = performance.now();
       await ensureDefaultHousehold(db, user.sub);
       ensureMs = performance.now() - ensureStart;
-      provisioned = true;
       const secondStart = performance.now();
       const second = await householdQuery.bind(user.sub).all();
       dbMs += performance.now() - secondStart;
       households = second.results || [];
     }
     const totalMs = performance.now() - requestStart;
-    const timings = [
+    const serverTiming = [
       `auth;dur=${authMs.toFixed(1)}`,
       `db;dur=${dbMs.toFixed(1)}`,
-    ];
-    if (provisioned) timings.push(`ensure;dur=${ensureMs.toFixed(1)}`);
-    timings.push(`total;dur=${totalMs.toFixed(1)}`);
-    return json(
-      { households },
-      200,
-      { ...PRIVATE, "Server-Timing": timings.join(", ") },
-    );
+      `ensure;dur=${ensureMs.toFixed(1)}`,
+      `total;dur=${totalMs.toFixed(1)}`,
+    ].join(", ");
+    return json({ households }, 200, { ...PRIVATE, "Server-Timing": serverTiming });
   }
 
   // Household settings (owner only) + data export.
