@@ -18,24 +18,24 @@ let schemaReady: Promise<void> | null = null;
 
 // Auth instances own the OIDC discovery and JWKS caches. Constructing one per
 // request discards those caches and forces a network round trip on every call.
-let authCache: { key: string; auth: any } | null = null;
+let authCache: { key: string; origin: string; auth: any } | null = null;
 
-function getAuth(env: Env): any {
+function cachedAuth(env: Env): { origin: string; auth: any } {
   const origin = env.APP_ORIGIN || "http://127.0.0.1:8787";
-  const key = `${env.FREEBUFF_CLIENT_ID || ""}|${origin}|${env.FREEBUFF_ISSUER || ""}`;
+  const key = `${env.FREEBUFF_CLIENT_ID || ""}\u0000${origin}\u0000${env.FREEBUFF_ISSUER || ""}`;
   if (!authCache || authCache.key !== key) {
     authCache = {
       key,
+      origin,
       auth: makeAuth(env.FREEBUFF_CLIENT_ID || "", origin, env.FREEBUFF_ISSUER),
     };
   }
-  return authCache.auth;
+  return authCache;
 }
 
 export default {
   async fetch(request: Request, env: Env, ctx: any) {
-    const origin = env.APP_ORIGIN || "http://127.0.0.1:8787";
-    const auth = getAuth(env);
+    const { auth, origin } = cachedAuth(env);
 
     if (!schemaReady) {
       schemaReady = ensureSchema(env.DB);
