@@ -2,9 +2,9 @@
 <!-- The artifact is the editable source of truth; this file is a version-controlled mirror. -->
 <!-- Artifact link: /#artifact=01a231b7-3cfd-71b2-96a4-b9f485c261d2 -->
 
-# HouseHolder — Design (v0.3, Tasks + V2)
+# HouseHolder — Design (v0.4, Tasks + V2 + V3 UI + V4 ops)
 
-**Source:** `docs/requirements-v3.md` (V3), `docs/requirements-v2.md` (V2, §9), `docs/requirements.md` (v0.1, §9), `docs/traceability.md`. **Phase:** Design (agile step 2). **Scope (2026-12-05):** V1 = Tasks + households/members (shipped, closed); V2 = Budget & expenses, Inventory & shopping, Shared calendar & reminders, receipts, in-app notifications (shipped, closed); V3 = consumer-grade UI (§12, in development, no backend changes). Maintenance, email/push, doc-vault extras remain deferred.
+**Source:** `docs/requirements-v3.md` (V3), `docs/requirements-v2.md` (V2, §9), `docs/requirements.md` (v0.1, §9), `docs/traceability.md`. **Phase:** Design (agile step 2). **Scope (2026-12-05):** V1 = Tasks + households/members (shipped, closed); V2 = Budget & expenses, Inventory & shopping, Shared calendar & reminders, receipts, in-app notifications (shipped, closed); V3 = consumer-grade UI (§12, closed); V4 = operational hardening (§13: monitoring, backup/restore, measured latency; no product features). Maintenance, email/push, doc-vault extras remain deferred.
 
 ---
 
@@ -253,3 +253,121 @@ V3 raises the single-page UI (`public/index.html`) to a consumer-grade standard 
 
 ### 12.6 Out of scope for V3 (unchanged)
 - No framework migration, no new endpoints, no PWA/native apps.
+---
+
+## 13. V4 operational design (locked 2026-12-05)
+
+**Scope:** NFR-004 (availability), NFR-008 (backup/restore), NFR-003 (performance) and the manual NVDA record carried from V3. This section adds no product feature and no new endpoint (`GET /api/health` already exists in `src/core/handler.ts`). It designs how a single-owner deployment is observed, recoverable and measurable.
+
+### 13.1 Settled decisions
+
+Resolves V4 requirement decisions D2, D5 and assumptions A1–A3 (`docs/requirements-v4.md` §9), plus the mechanism choices they left open.
+
+| # | Decision | Rationale | Rejected alternative |
+|---|---|---|---|
+| D2 | **UptimeRobot Free** as the uptime monitor; alerts by **email + mobile app push** to the owner | Free plan: 50 monitors, 5-minute checks, HTTP + keyword monitors, email/push alerts, 1 status page, 3-month history, no card. Anything larger is unused capacity for one site | Better Stack (more capable, more surface than a single check needs); self-hosted monitoring (needs a second always-on host); Cronitor (built for cron heartbeats, not a site) |
+| D5 | Check **every 5 minutes**; alert after **2 consecutive failed checks**; recovery alert on | 5 minutes is the free-plan floor; the second data-centre re-check plus a second failed cycle gives ~10–15 minutes to detection, which is inside the 99.5% target's tolerance | 1-minute polling (not on free, noisier); single-failure alerting (paging on one transient blip) |
+| D6 | Health check reuses **`GET /api/health`** (`SELECT 1`, `{"ok":true}`); no new endpoint | It proves Worker + D1 + routing in one request, and touches no household data | New `/api/ping` or `/healthz` (duplicate endpoint); monitoring only `/` (static shell keeps serving while D1 is failing) |
+| D7 | Backup transport is a **token-guarded `GET /api/backup`** that both returns and stores the snapshot | A Worker can read every table and the R2 listing in-platform, with no Cloudflare API token in the loop | `wrangler d1 export` (needs a Cloudflare API token, which this project does not have, and a host to run it); dashboard-only manual export (not a schedule) |
+| D8 | Daily trigger is an **OS scheduler task** running `scripts/backup.ts`; an external cron may replace it | The Sites deploy manifest has no cron/scheduled-handler support and this repository has no git remote, so neither a Worker Cron Trigger nor a GitHub Actions schedule is available | Worker Cron Trigger (not deployable through Sites); GitHub Actions (no remote) |
+| D9 | **7 daily snapshots** retained in R2 (pruned by the endpoint) and 7 locally (pruned by the script) | Matches the "at least 7 days" acceptance criterion with a week of recovery slack | 30 days (more storage, no additional protection); single overwriting snapshot (one bad export destroys the history) |
+| D10 | Latency alerting is **not** configured in the monitor; latency is measured by `scripts/measure.ts` per version | Slow-response alerts and keyword-threshold timing are paid-plan features on UptimeRobot Free | Paid tier for latency alerts (buys an alert, not a number); pretending the free monitor covers NFR-003 |
+| D11 | Restore drill targets a **scratch SQLite file**, never a live environment | A drill that can damage production is not a drill | Restoring over preview (still destroys preview data and proves less) |
+
+### 13.2 Monitoring (NFR-004)
+
+Three monitors on the production origin, all free-tier types:
+
+| Monitor | Target | Type | Pass condition | Why |
+|---|---|---|---|---|
+| M1 `api-health` | `GET /api/health` | Keyword | Body contains `"ok":true` | Worker, D1 and routing alive |
+| M2 `shell` | `GET /` | Keyword | Body contains `HouseHolder` | Static shell and asset routing alive (catches a broken deploy) |
+| M3 `styles` | `GET /styles.css` | HTTP | 200 | The one asset whose loss breaks every page visually |
+
+**Alert path.** Primary: email to the owner's account address (free, already the account identity). Secondary: UptimeRobot mobile app push (free). Optional third: a Discord/Google Chat/Pushover webhook (free integration slot) if a channel with sound is wanted. Slack is *not* in the free integration list — do not plan on it without a paid tier.
+
+**Availability.** Computed from UptimeRobot's own check history (3-month retention on free), which is the evidence NFR-004 needs; the 99.5% monthly target tolerates roughly 3.6 hours of downtime per month, i.e. ~21 consecutive failed 5-minute checks.
+
+**Known free-tier limits (accepted for V4, recorded rather than worked around):**
+
+- SSL certificate errors/expiry are **paid-plan features**. The production certificate is Cloudflare-managed and auto-renewed; a TLS failure still shows up as M1/M2 failing. Recorded as an accepted gap, not as coverage.
+- Checks originate from North America with one same-region re-check; a region-specific routing fault can be missed.
+- Data retention is 3 months, so availability windows older than that are not computable.
+
+**Setup is a user action** (account sign-up and monitor creation are outside what an agent can do): create the account with the owner's email, add M1–M3 against `https://householder-kjkgic.freebuff.site`, set interval 5 minutes, alert contacts email + mobile push, enable recovery notifications. The account's API key goes to the owner's secret store, not the repo.
+
+### 13.3 Health endpoint contract (existing, clarified)
+
+`GET /api/health` is already implemented in `src/core/handler.ts`:
+
+- **200** `{"ok":true}` after `SELECT 1` succeeds.
+- **503** `{"ok":false}` when the database call throws — implemented 2026-12-05, so a failure is attributable to D1 instead of surfacing as a generic 500.
+- Unauthenticated by design, returns no household data, and must stay side-effect free. Cache headers: `no-store`, so a monitor never sees a cached success.
+- It must remain reachable while signed out. Verified 2026-12-05: the production measurement run (no session) received HTTP 200 from `/api/health`.
+
+### 13.4 Backup snapshot and retention (NFR-008)
+
+**Transport.** `GET /api/backup` with `Authorization: Bearer <BACKUP_TOKEN>`.
+
+- **Fail closed:** if `BACKUP_TOKEN` is unset, return 503 and never serve a snapshot.
+- **Authorization:** compare the bearer value in constant time; reject everything else with 401. This is an owner credential, not a user session, so `getUser()` is not consulted.
+- **Snapshot body:** `{ meta: { generated_at, counts }, tables: { <table>: [rows…] } }` for all 15 tables — `households`, `memberships`, `invitations`, `tasks`, `audit_log`, `categories`, `expenses`, `expense_splits`, `budget_limits`, `settlements`, `inventory_items`, `shopping_list_items`, `calendar_events`, `notifications`, `receipts` — selected `ORDER BY rowid` (memberships has a composite key, so no `id` column), plus `r2: [{ key, size, uploaded, contentType }]` from `FILES.list("receipts/")` following the cursor. `contentType` is best-effort: R2 exposes it from a listing, but miniflare returns an empty `httpMetadata` there, so the restore invariants are key and size; object bytes are always read through `get()`. There is deliberately no `app_version` field — versions live in `docs/lifecycle.md`, and a hard-coded copy would drift.
+- **R2 write-through:** the same JSON is stored at `backups/<YYYY-MM-DDTHHMMSSZ>.json` (content type `application/json`) and snapshots older than the newest 7 are deleted. This makes the snapshot survive loss of the owner's machine.
+- **Object retrieval:** `GET /api/backup/object?key=<receipts/…>` with the same token streams one R2 object, restricted to the `receipts/` prefix so the endpoint cannot be used to download backups. This is how a receipt is restored or copied off-platform.
+- **Interface change required:** the `FileStorage` shim in `src/worker/index.ts` exposes only `put`/`get`/`delete`. V4 adds `list(prefix)` backed by `env.FILES.list()` (cursor-paged), plus the equivalent in `src/server/storage.ts` (directory read), so the Bun↔Worker parity suite keeps exercising the same surface.
+- **Size ceiling:** a Worker response is memory-bound; if a snapshot exceeds ~20 MB, serve per-table pages via `?table=<name>` and have the script concatenate them. Not expected at this household's size, so it is designed but not built until measured.
+
+**Trigger.** `scripts/backup.ts` (Bun): calls the endpoint, writes `backups/householder-<YYYY-MM-DD>.json`, prunes to the newest 7, appends a line to `backups/backup.log`, exits non-zero on any failure. `backups/` is gitignored and holds household data, so it must never be committed.
+
+- **Schedule:** a Windows Task Scheduler daily task at 03:00 local, running the script with `BACKUP_TOKEN` from the user environment (never in the repo). A cron entry is the equivalent on any other host.
+- **Fallback when the machine is off:** an external cron service (for example cron-job.org) calling the same endpoint daily with the bearer header. The endpoint's own write-through still lands a snapshot in R2; only the local copy is missed. Missed days are recorded as gaps, not silently ignored.
+
+**Why this is not a backup on its own:** the R2 snapshot lives in the same Cloudflare account as D1. It protects against bad writes, a corrupted table or a mistaken deletion; it does not protect against account loss. The local 7-day copy is the off-account copy, and it is the copy the restore drill must use.
+
+### 13.5 Restore drill
+
+`scripts/restore-drill.ts`, run manually and recorded:
+
+1. Pick the newest file in `backups/` (not the R2 copy).
+2. Create a scratch `bun:sqlite` database, apply the schema with the existing `ensureSchema` logic against a compatibility shim, then insert rows in foreign-key order inside one transaction.
+3. Compare per-table row counts against `meta.counts`; any difference is reported per table with the reason.
+4. Fetch one receipt object through `GET /api/backup/object` and compare its byte length with the snapshot's `r2` inventory entry.
+5. Record date, backup file, per-table counts, differences and the object result in `docs/lifecycle.md` §3 and the session log.
+
+The drill must never point at a live D1 database or a deployed environment (D11).
+
+### 13.6 Latency measurement (NFR-003)
+
+`scripts/measure.ts`, run per version against one environment:
+
+- Targets: `/`, `/api/health`, `/styles.css`. No authenticated endpoint is used, so the result does not depend on a session.
+- Method: 5 warm-up requests, then 50 sequential requests per target; report p50, p95, max and error count. Sequential on purpose — concurrency measures the platform's queueing, not the app.
+- Cold start: a single request after at least 10 minutes with no traffic, reported separately from the warm numbers.
+- Output: a table on stdout plus JSON in the session log, so numbers are comparable between versions.
+- Verdict rule: warm p95 < 500 ms for `/api/health` and < 2 s for `/`; otherwise the measured floor is recorded as an accepted deviation with the platform cause. Optimizing without this baseline does not count.
+- **Baseline (2026-12-05, production, 50 samples):** cold start 8 990 ms; `/` p95 50.4 ms; `/api/health` p95 290.7 ms; `/styles.css` p95 30.6 ms. Recorded in `docs/lifecycle.md` §3 with the caveat that `/api/health` is a `SELECT 1` probe, not an authenticated query.
+
+Autocannon/k6 are rejected: a new dependency for three unauthenticated GETs is not justified.
+
+### 13.7 Secrets and security
+
+- `BACKUP_TOKEN` is set per environment through Sites → Secrets (preview and production are separate) and exists only in the Worker runtime and the owner's task definition. It is never written to the repo, `.env`, logs, or a snapshot.
+- A snapshot contains household data: it lives in the private R2 bucket under `backups/`, and locally only in the gitignored `backups/` directory. No snapshot, count table or log line is committed.
+- Rotation: set a new secret, then update the scheduled task's argument; old snapshots stay readable with the old token only until the secret is replaced.
+- The endpoint is a GET, so the existing same-origin write guard does not apply; the bearer token is the whole authorization, which is why it fails closed when unset.
+
+### 13.8 Limits and accepted design gaps
+
+| Limit | Consequence | Handling |
+|---|---|---|
+| Sites manifest has no cron support | No in-Worker daily job | OS scheduler + external-cron fallback (§13.4) |
+| Repository has no remote | No CI-scheduled job | Same as above |
+| No Cloudflare API token in this project | No `wrangler d1 export` automation | In-Worker snapshot endpoint |
+| 5-minute check floor (free) | Up to ~10–15 min to detection | Accepted; inside the 99.5% tolerance (§13.2) |
+| No SSL monitoring on free | Certificate failures are noticed only as a down site | Accepted gap; Cloudflare-managed renewal mitigates |
+| Snapshot shares the Cloudflare account | Account loss would take both | Local off-account copy retained 7 days |
+| No exception tracking | Errors that keep the site up are invisible to the monitor | Out of V4: `/api/health` covers availability, not correctness; revisit in V5 |
+
+### 13.9 Out of scope for V4 design
+
+Product features and endpoints; email/push notification delivery for product events (Resend stays as-is); dashboards or on-call rotation; multi-region checks; backup of the Worker code or secrets (both are reproducible from the repo and the owner's store).

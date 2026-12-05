@@ -12,7 +12,8 @@
 |---|---|---|---|---|---|---|---|
 | V1 — tasks + households | ✅ `requirements.md` v0.1 + §0 release record | ✅ `design.md` v0.2 | ✅ | ✅ | ✅ §9, recorded 2026-12-05 | ✅ preview 2026-12-02; no monitoring | **Closed** — complete with accepted deviations |
 | V2 — modules, receipts, notifications | ✅ `requirements-v2.md` v2.0 + §0 gate | ✅ `design.md` v0.3 | ✅ | ✅ | ✅ §9, recorded 2026-12-05 | ✅ preview 2026-12-03, production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
-| V3 — consumer-grade UI | ✅ `requirements-v3.md` v3.0 + §0 gate | ✅ `design.md` §12 locked | ✅ planned increments + post-close a11y fixes | ✅ 151 pass / 0 fail / 794 expect; 320/375/1440 px; authenticated a11y-tree pass; NVDA production session pending a human run | ✅ §5, recorded 2026-12-05 | ✅ preview + production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
+| V3 — consumer-grade UI | ✅ `requirements-v3.md` v3.0 + §0 gate | ✅ `design.md` §12 locked | ✅ planned increments + post-close a11y fixes | ✅ 152 pass / 0 fail / 797 expect; 320/375/1440 px; authenticated a11y-tree pass; NVDA production session pending a human run | ✅ §5, recorded 2026-12-05 | ✅ preview + production 2026-12-04; no monitoring | **Closed** — complete with accepted deviations |
+| V4 — operational hardening | ✅ `requirements-v4.md` v4.0 + §0 gate, full Phase 1 substep set | ✅ `design.md` §13 locked (provider, thresholds, backup + drill, measure harness) | 🟡 in progress — measure harness + baseline; backup endpoints + `scripts/backup.ts` + `scripts/restore-drill.ts` landed; monitors pending | ⬜ not started | ⬜ not started | ⬜ unchanged since 2026-12-04 | **In progress — Development underway (2026-12-05)** |
 
 ## 2. Version gates
 
@@ -20,24 +21,24 @@
 |---|---|---|---|
 | V1 Evaluation → V2 Requirements | Recorded 2026-12-05 | `requirements.md` §9 → `requirements-v2.md` §0 | Retroactive: the V2 requirements were drafted 2026-12-02 from V1 close-out evidence, before §12.1 required the gate. |
 | V2 Evaluation → V3 Requirements | Recorded 2026-12-05 | `requirements-v2.md` §9 → `requirements-v3.md` §0 | Retroactive: the V3 requirements were drafted 2026-12-04. |
-| V3 Evaluation → V4 Requirements | Verdict recorded 2026-12-05; V4 requirements not yet drafted | `requirements-v3.md` §5 → (V4 §0) | V4 must cite the verdict and carries deviation 3 and the pending NVDA session from `requirements-v3.md` §5.3. |
+| V3 Evaluation → V4 Requirements | Recorded 2026-12-05, before V4 design | `requirements-v3.md` §5 → `requirements-v4.md` §0 | V4 cites the verdict: scope is the carried deficits (NFR-003, NFR-004, NFR-008) plus the pending NVDA session; product features are deferred to V5. |
 
 ## 3. Open deficits (carried, not dropped)
 
-- NFR-003 performance: warm ≈0.6 s / cold ≈6.7 s against the <500 ms p95 target (accepted deviation in V2 §9; the remote floor is dominated by cold start, auth and D1).
+- NFR-003 performance: baseline measured 2026-12-05 with `scripts/measure.ts` against production (50 sequential samples per target; the cold sample taken first after idle): cold start **8 990 ms**; warm p95 `/` **50.4 ms**, `/api/health` **290.7 ms**, `/styles.css` **30.6 ms** — `/api/health` is inside the 500 ms target. Caveat: `/api/health` is a `SELECT 1` probe, not an authenticated household query, so the V2 figure of ≈0.6 s for real queries is not contradicted by this number and stays an open deviation (accepted in V2 §9); the design deliberately measures only unauthenticated targets (`design.md` §13.6).
 - NFR-004 uptime monitoring: no monitor configured for any version.
 - NFR-008 backup/restore: no restore drill performed.
 - NFR-010 i18n: Won't for V1/V2; strings are not externalized.
-- V4 target from the V3 evaluation (`requirements-v3.md` §5.3): deviation 3 — an empty required `datetime-local` is exposed as invalid before interaction.
-- Deviations 1, 2 and 4 (raw notification copy and id-based row names, missing `main` landmark, 30 px nav targets with a visible native scrollbar) were fixed on 2026-12-05; `requirements-v3.md` §5.3.
-- Manual NVDA production session: one-off procedure and record block in `requirements-v3.md` §5.2; **not yet run** — it needs a human with NVDA at the machine.
+- Deviations 1–4 (raw notification copy and id-based row names, missing `main` landmark, native-invalid required `datetime-local`, 30 px nav targets with a visible native scrollbar) were fixed on 2026-12-05; `requirements-v3.md` §5.3.
+- Manual NVDA production session: one-off procedure and record block in `requirements-v3.md` §5.2; **not yet run** — it needs a human with NVDA at the machine. Carried into V4 as Must evidence (`requirements-v4.md` §7).
+- NFR-003, NFR-004 and NFR-008 above are V4 Must scope (`requirements-v4.md` §7–§8); they stay open here until V4 Evaluation records a measured result or a re-accepted deviation.
 - V3 Testing items are closed: the 375 px recheck (nav + validation increment) and the authenticated real-data screen-reader pass are recorded in `requirements-v3.md` §5.2.
 
 ## 4. Release records
 
 - **V1:** `docs/requirements.md` §0 (release record and Definition of Done) and §9 (evaluation, accepted deviations). Deployment and smoke evidence in the `TODO.md` post-work notes for 2026-12-02 to 2026-12-04.
 - **V2:** `docs/requirements-v2.md` §0 (predecessor gate) and §9 (per-requirement evaluation, defects fixed, hand-over findings).
-- **V3:** `docs/requirements-v3.md` §4 (phase status, process assessment) and §5 (verdict "complete with accepted deviations", deviations targeted at V4). Testing evidence 2026-12-05: `DB_PATH=:memory: bun test` → 151 pass / 0 fail / 794 expect across 6 files; 375 px recheck and authenticated accessibility-tree pass in §5.2; post-close fixes for deviations 1, 2 and 4 in §5.3 with the NVDA production session pending a human run.
+- **V3:** `docs/requirements-v3.md` §4 (phase status, process assessment) and §5 (verdict "complete with accepted deviations", deviations targeted at V4). Testing evidence 2026-12-05: `DB_PATH=:memory: bun test` → 152 pass / 0 fail / 797 expect across 6 files; 375 px recheck and authenticated accessibility-tree pass in §5.2; post-close fixes for deviations 1–4 (including `aria-required` on Start) in §5.3 with the NVDA production session pending a human run.
 
 ## 5. Keeping this ledger current
 

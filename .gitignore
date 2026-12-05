@@ -11,3 +11,5 @@ node_modules/
 AGENTS.md
 
 TODO.md
+# V4 backups contain household data (docs/design.md section 13.7)
+backups/
