@@ -97,13 +97,16 @@ describe("contrast (NFR-013, WCAG 2.1 AA)", () => {
     ["dark", dark],
   ] as const) {
     test(`${theme} token pairs reach 4.5:1`, () => {
+      const failures: string[] = [];
       for (const [fg, bg] of CONTRAST_PAIRS) {
+        if (!palette[fg] || !palette[bg]) {
+          failures.push(`${fg} on ${bg}: token not defined`);
+          continue;
+        }
         const ratio = contrast(palette[fg], palette[bg]);
-        expect({ theme, pair: `${fg} on ${bg}`, ratio: Number(ratio.toFixed(2)) }).toMatchObject({
-          ratio: expect.any(Number),
-        });
-        expect(ratio).toBeGreaterThanOrEqual(4.5);
+        if (ratio < 4.5) failures.push(`${fg} on ${bg}: ${ratio.toFixed(2)}:1`);
       }
+      expect(failures).toEqual([]);
     });
   }
 });
