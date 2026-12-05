@@ -11,6 +11,7 @@ interface Env {
   FREEBUFF_ISSUER?: string;
   RESEND_API_KEY?: string;
   RESEND_FROM?: string;
+  BACKUP_TOKEN?: string;
 }
 
 let schemaReady: Promise<void> | null = null;
@@ -48,6 +49,7 @@ export default {
         origin,
         resendApiKey: env.RESEND_API_KEY,
         resendFrom: env.RESEND_FROM,
+        backupToken: env.BACKUP_TOKEN,
         files: env.FILES
           ? {
               async put(key, data, contentType) {
@@ -61,6 +63,23 @@ export default {
               },
               async delete(key) {
                 await env.FILES.delete(key);
+              },
+              async list(prefix) {
+                const out: { key: string; size: number; uploaded?: string; contentType?: string }[] = [];
+                let cursor: string | undefined;
+                do {
+                  const page = await env.FILES.list({ prefix, cursor });
+                  for (const obj of page.objects) {
+                    out.push({
+                      key: obj.key,
+                      size: obj.size,
+                      uploaded: obj.uploaded ? new Date(obj.uploaded).toISOString() : undefined,
+                      contentType: obj.httpMetadata?.contentType,
+                    });
+                  }
+                  cursor = page.truncated ? page.cursor : undefined;
+                } while (cursor);
+                return out;
               },
             }
           : undefined,
