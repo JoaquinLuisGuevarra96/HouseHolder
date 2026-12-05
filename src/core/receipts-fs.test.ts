@@ -120,4 +120,16 @@ describe("receipts via Bun filesystem storage (FR-060)", () => {
     await files.delete(key);
     expect(await files.get(key)).toBeNull();
   });
+
+  test("list() returns prefixed keys with sizes (backup inventory parity)", async () => {
+    await files.put("receipts/a.png", new Uint8Array([1]), "image/png");
+    await files.put("receipts/nested/b.pdf", new Uint8Array([2, 3]), "application/pdf");
+    await files.put("backups/snap.json", new Uint8Array([4]), "application/json");
+
+    const receipts = await files.list("receipts/");
+    expect(receipts.map((o) => o.key)).toEqual(["receipts/a.png", "receipts/nested/b.pdf"]);
+    expect(receipts.map((o) => o.size)).toEqual([1, 2]);
+    expect((await files.list()).length).toBe(3);
+    expect(await files.list("none/")).toEqual([]);
+  });
 });

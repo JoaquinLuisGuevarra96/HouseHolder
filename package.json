@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "bun run src/server/index.ts",
     "start": "bun run src/server/index.ts",
-    "test": "bun test src/core/handler.test.ts src/core/receipts-fs.test.ts src/server/tasks.test.ts src/server/ui.test.ts",
+    "test": "bun test src/core/handler.test.ts src/core/receipts-fs.test.ts src/core/backup.test.ts src/core/restore-drill.test.ts src/server/tasks.test.ts src/server/ui.test.ts",
     "lint:docs": "bun run scripts/lint-docs.ts",
     "test:ci": "DB_PATH=:memory: bun test",
     "test:parity": "DB_PATH=:memory: bun test src/core/parity.test.ts",
