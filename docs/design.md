@@ -286,6 +286,13 @@ Three monitors on the production origin, all free-tier types:
 
 **Alert path.** Primary: email to the owner's account address (free, already the account identity). Secondary: UptimeRobot mobile app push (free). Optional third: a Discord/Google Chat/Pushover webhook (free integration slot) if a channel with sound is wanted. Slack is *not* in the free integration list — do not plan on it without a paid tier.
 
+**Self-hosted fallback (no account, no cost).** `scripts/monitor.ts` runs the same three probes (`/api/health` keyword `"ok":true`, `/` containing `HouseHolder`, `/styles.css` returning 200) and appends a timestamped line to `data/monitor.log` (gitignored). It exits 0 on success and 2 on any failure, so the OS scheduler can act on the result:
+
+- Windows Task Scheduler: a task running every 5 minutes, `bun run scripts/monitor.ts --url https://householder-kjkgic.freebuff.site`, with an action "Send an e-mail" on non-zero exit, or a follow-up script that emails the owner (SMTP credentials required; not stored in the repo).
+- Linux/macOS cron: `*/5 * * * * cd /path/to/HouseHolder && APP_ORIGIN=https://householder-kjkgic.freebuff.site bun run scripts/monitor.ts || mail -s 'HouseHolder down' owner@example.com`.
+
+The hosted UptimeRobot setup remains the recommended primary because it provides external vantage point and 3-month history; the self-hosted probe is a zero-cost fallback and a way to keep monitoring working before an account is created. Alert delivery in the self-hosted case is the scheduler's responsibility; the script itself only records and signals.
+
 **Availability.** Computed from UptimeRobot's own check history (3-month retention on free), which is the evidence NFR-004 needs; the 99.5% monthly target tolerates roughly 3.6 hours of downtime per month, i.e. ~21 consecutive failed 5-minute checks.
 
 **Known free-tier limits (accepted for V4, recorded rather than worked around):**
