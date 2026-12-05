@@ -139,12 +139,25 @@ function walk(dir: string, out: string[]): void {
 
 const files: string[] = [];
 for (const root of SCAN_ROOTS) walk(join(ROOT, root), files);
-for (const file of SCAN_FILES) files.push(join(ROOT, file));
+for (const file of SCAN_FILES) {
+  const full = join(ROOT, file);
+  try {
+    if (statSync(full).isFile()) files.push(full);
+  } catch {
+    // Scan files are optional (e.g. AGENTS.md/TODO.md are gitignored); skip if absent.
+  }
+}
 
 let references = 0;
 for (const file of files) {
   const doc = relative(ROOT, file).replace(/\\/g, "/");
-  lines(readFileSync(file, "utf8")).forEach((line, i) => {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    continue;
+  }
+  lines(text).forEach((line, i) => {
     for (const [id] of line.matchAll(ID_RE)) {
       references++;
       const owner = owners.get(id);
