@@ -30,6 +30,10 @@ interface Ctx {
   fetchImpl?: typeof fetch;
 }
 
+type NotificationCtx = Pick<Ctx, "origin" | "resendApiKey" | "resendFrom" | "unsubscribeSecret" | "fetchImpl">;
+
+const DEV_UNSUBSCRIBE_SECRET = "dev-secret";
+
 type Role = "owner" | "member" | "guest";
 
 const PRIVATE = { "Cache-Control": "private, no-store" };
@@ -375,24 +379,12 @@ export async function verifyUnsubscribeToken(secret: string, token: string): Pro
   const userId = segs[1];
   const type = segs[2];
   const expiry = Number(segs[3]);
-  const expired = expiry > 0 && Date.now() > expiry;
-  return { userId, type, expired };
-}
-
-interface NotificationTemplate { subject: string; text: string; html: string }
-
-function renderNotificationTemplate(type: string, payload: any, origin: string): NotificationTemplate {
-  const summary = (payload && (payload.item || payload.title || payload.type)) ? String(payload.item || payload.title || payload.type) : type;
-  const subject = `[HouseHolder] ${summary}`;
-  const link = origin;
-  const text = `HouseHolder notification: ${summary}. Open the app: ${link}`;
-  const html = `<p>${summary}</p><p><a href="${link}">Open HouseHolder</a></p>`;
-  return { subject, text, html };
+  return { userId, type, expired: expiry < Date.now() };
 }
 
 export async function sendNotification(
   db: Db,
-  ctx: { origin: string; resendApiKey?: string; resendFrom?: string; unsubscribeSecret?: string; fetchImpl?: typeof fetch },
+  ctx: NotificationCtx,
   user: { sub: string; email?: string },
   type: string,
   payload: unknown,
@@ -411,45 +403,40 @@ export async function sendNotification(
     if (!user.email) return;
     if (!ctx.resendApiKey) return; // fail closed: no email, in-app still works
 
-    const secret = ctx.unsubscribeSecret || "dev-secret";
+    const secret = ctx.unsubscribeSecret || DEV_UNSUBSCRIBE_SECRET;
     const expiry = Date.now() + 90 * 24 * 60 * 60 * 1000;
     const token = await makeUnsubscribeToken(secret, user.sub, type, expiry);
     const unsubUrl = `${ctx.origin}/api/notifications/unsubscribe?token=${encodeURIComponent(token)}`;
 
-    const tpl = renderNotificationTemplate(type, payload, ctx.origin);
-    const subject = tpl.subject;
-    const html = `${tpl.html}<p><a href="${unsubUrl}">Unsubscribe</a></p>`;
-    const text = `${tpl.text}\nUnsubscribe: ${unsubUrl}`;
+    const p = payload as any;
+    const summary = p && (p.item || p.title || p.type) ? String(p.item || p.title || p.type) : type;
+    const subject = `[HouseHolder] ${summary}`;
+    const text = `HouseHolder notification: ${summary}. Open the app: ${ctx.origin}\nUnsubscribe: ${unsubUrl}`;
+    const html = `<p>${summary}</p><p><a href="${ctx.origin}">Open HouseHolder</a></p><p><a href="${unsubUrl}">Unsubscribe</a></p>`;
 
-    const sender = ctx.resendFrom || "HouseHolder <onboarding@resend.dev>";
-    const fetchFn = ctx.fetchImpl || fetch;
-    try {
-      const res = await fetchFn("https://api.resend.com/emails", {
-        method: "POST",
+    const res = await (ctx.fetchImpl || fetch)("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${ctx.resendApiKey}`,
+      },
+      body: JSON.stringify({
+        from: ctx.resendFrom || "HouseHolder <onboarding@resend.dev>",
+        to: [user.email],
+        subject,
+        html,
+        text,
         headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${ctx.resendApiKey}`,
+          "List-Unsubscribe": `<${unsubUrl}>`,
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
         },
-        body: JSON.stringify({
-          from: sender,
-          to: [user.email],
-          subject,
-          html,
-          text,
-          headers: {
-            "List-Unsubscribe": `<${unsubUrl}>`,
-            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-          },
-        }),
-      });
-      if (!res.ok) {
-        console.error(JSON.stringify({ event: "notification_send_failed", type, outcome: "http_error", status: res.status }));
-      }
-    } catch (err) {
-      // Swallow: log type + outcome only, no PII/address.
-      console.error(JSON.stringify({ event: "notification_send_failed", type, outcome: "error", error: err instanceof Error ? err.name : "unknown" }));
+      }),
+    });
+    if (!res.ok) {
+      console.error(JSON.stringify({ event: "notification_send_failed", type, outcome: "http_error", status: res.status }));
     }
   } catch (err) {
+    // Swallow: log type + outcome only, no PII/address.
     console.error(JSON.stringify({ event: "notification_send_failed", type, outcome: "error", error: err instanceof Error ? err.name : "unknown" }));
   }
 }
@@ -695,7 +682,7 @@ async function createNotification(
 export async function persistUserEmail(db: Db, userId: string, email: string | null | undefined): Promise<void> {
   if (!email) return;
   try {
-    await db.prepare("UPDATE memberships SET email = COALESCE(?, email) WHERE user_id = ?").bind(email, userId).run();
+    await db.prepare("UPDATE memberships SET email = ? WHERE user_id = ?").bind(email, userId).run();
   } catch {
     // Best-effort; never fail the primary operation.
   }
@@ -718,6 +705,23 @@ export async function getUserEmail(db: Db, userId: string): Promise<string | nul
   } catch {
     return null;
   }
+}
+
+// Resolve a recipient's email from their user id, then send (FR-071).
+async function notifyUser(
+  db: Db,
+  ctx: NotificationCtx,
+  userId: string,
+  type: string,
+  payload: unknown,
+  householdId: string | null,
+): Promise<void> {
+  const email = await getUserEmail(db, userId);
+  await sendNotification(db, ctx, { sub: userId, email: email ?? undefined }, type, payload, householdId);
+}
+
+function unsubscribePage(message: string): Response {
+  return new Response(`<html><body><p>${message}</p></body></html>`, { status: 200, headers: { "Content-Type": "text/html" } });
 }
 
 const IN_MEMORY_FILES = new Map<string, { body: Uint8Array; contentType: string }>();
@@ -744,7 +748,7 @@ function getFileStorage(ctx: Ctx): FileStorage {
 }
 
 export async function handle(request: Request, ctx: Ctx): Promise<Response> {
-  const { db, auth, origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl } = ctx;
+  const { db, auth, origin, resendApiKey, resendFrom } = ctx;
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
@@ -1064,8 +1068,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       .bind(user.sub, token)
       .run();
     if (invite.invited_by && invite.invited_by !== user.sub) {
-      const recipientEmail = await getUserEmail(db, invite.invited_by);
-      await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, { sub: invite.invited_by, email: recipientEmail ?? undefined }, "invite.accepted", { user_id: user.sub, role }, invite.household_id);
+      await notifyUser(db, ctx, invite.invited_by, "invite.accepted", { user_id: user.sub, role }, invite.household_id);
     }
     return json({ membership: { household_id: invite.household_id, role } }, 200, PRIVATE);
   }
@@ -1271,8 +1274,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .bind(hid, body.title.trim(), description, assignee.value, due, priority, recurrence, user.sub)
         .run();
       if (assignee.value && assignee.value !== user.sub) {
-        const recipientEmail = await getUserEmail(db, assignee.value);
-        await sendNotification(db, ctx, { sub: assignee.value, email: recipientEmail ?? undefined }, "task.assigned", { task_id: info.meta.last_row_id, title: body.title.trim() }, hid);
+        await notifyUser(db, ctx, assignee.value, "task.assigned", { task_id: info.meta.last_row_id, title: body.title.trim() }, hid);
       }
       const row = await db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks WHERE id = ?`).bind(info.meta.last_row_id).first();
       return json({ task: row }, 201, PRIVATE);
@@ -1308,8 +1310,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         sets.push("assignee_id = ?");
         params.push(assignee.value);
         if (assignee.value && assignee.value !== user.sub) {
-          const recipientEmail = await getUserEmail(db, assignee.value);
-          await sendNotification(db, ctx, { sub: assignee.value, email: recipientEmail ?? undefined }, "task.assigned", { task_id: Number(taskId), title: (existing as any).title }, hid);
+          await notifyUser(db, ctx, assignee.value, "task.assigned", { task_id: Number(taskId), title: (existing as any).title }, hid);
         }
       }
 
@@ -1706,7 +1707,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
           .bind(user.sub, "bill.reminder", r.id)
           .first();
         if (!alreadyNotified) {
-          await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, user, "bill.reminder", { expense_id: r.id }, hid);
+          await sendNotification(db, ctx, user, "bill.reminder", { expense_id: r.id }, hid);
         }
       }
       return json({ reminders: dueRows }, 200, PRIVATE);
@@ -1831,15 +1832,10 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         params: [hid, user.sub, "expense.create", String(id)],
       });
       await db.batch(batchStmts);
-      // Best-effort notifications: in-app (FR-070) plus optional email (FR-071) via sendNotification.
+      // Best-effort notifications: in-app (FR-070) plus optional email (FR-071).
       for (const split of draft.splits) {
         if (split.user_id === user.sub) continue;
-        try {
-          const email = await getUserEmail(db, split.user_id);
-          await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, { sub: split.user_id, email: email ?? undefined }, "expense.split", { expense_id: id, amount_cents: draft.amount_cents }, hid);
-        } catch {
-          // Notifications are best-effort; never fail the primary operation.
-        }
+        await notifyUser(db, ctx, split.user_id, "expense.split", { expense_id: id, amount_cents: draft.amount_cents }, hid);
       }
       return json({ expense: { ...row, splits: draft.splits } }, 201, PRIVATE);
     }
@@ -1944,12 +1940,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       const previousMembers = new Set(((splitRes.results || []) as SplitRow[]).map((s) => s.user_id));
       const addedMembers = draft.splits.filter((s) => !previousMembers.has(s.user_id) && s.user_id !== user.sub);
       for (const split of addedMembers) {
-        try {
-          const email = await getUserEmail(db, split.user_id);
-          await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, { sub: split.user_id, email: email ?? undefined }, "expense.split", { expense_id: Number(expenseId), amount_cents: draft.amount_cents }, hid);
-        } catch {
-          // Notifications are best-effort; never fail the primary operation.
-        }
+        await notifyUser(db, ctx, split.user_id, "expense.split", { expense_id: Number(expenseId), amount_cents: draft.amount_cents }, hid);
       }
       return json({ expense: { ...row, splits: draft.splits } }, 200, PRIVATE);
     }
@@ -2047,7 +2038,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .bind(info.meta.last_row_id)
         .first();
       const item = enrichItem(row);
-      if (item.low_stock) await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, user, "inventory.low_stock", { item_id: item.id, name: item.name }, hid);
+      if (item.low_stock) await sendNotification(db, ctx, user, "inventory.low_stock", { item_id: item.id, name: item.name }, hid);
       return json({ item }, 201, PRIVATE);
     }
 
@@ -2111,7 +2102,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         .bind(itemId)
         .first();
       const item = enrichItem(row);
-      if (item.low_stock) await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, user, "inventory.low_stock", { item_id: item.id, name: item.name }, hid);
+      if (item.low_stock) await sendNotification(db, ctx, user, "inventory.low_stock", { item_id: item.id, name: item.name }, hid);
       return json({ item }, 200, PRIVATE);
     }
 
@@ -2348,7 +2339,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
           .bind(user.sub, "reminder.due", r.id)
           .first();
         if (!alreadyNotified) {
-          await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, user, "reminder.due", { event_id: r.id, title: r.title, remind_at: r.remind_at }, hid);
+          await sendNotification(db, ctx, user, "reminder.due", { event_id: r.id, title: r.title, remind_at: r.remind_at }, hid);
         }
       }
       return json({ reminders: due }, 200, PRIVATE);
@@ -2679,30 +2670,26 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       let q = `SELECT ${MAINTENANCE_COLUMNS.replace(/^id/, "m.id").replace(/, household_id/, ", m.household_id").replace(/, item/, ", m.item").replace(/, performed_at/, ", m.performed_at").replace(/, cost_cents/, ", m.cost_cents").replace(/, notes/, ", m.notes").replace(/, provider_id/, ", m.provider_id").replace(/, next_due_at/, ", m.next_due_at").replace(/, completed_at/, ", m.completed_at").replace(/, created_by/, ", m.created_by").replace(/, created_at/, ", m.created_at")}, sp.name AS provider_name, (SELECT COUNT(*) FROM maintenance_attachments a WHERE a.entry_id = m.id) AS attachment_count FROM maintenance_entries m LEFT JOIN service_providers sp ON sp.id = m.provider_id WHERE ${where.join(" AND ")} ORDER BY m.performed_at DESC, m.id DESC`;
       const res = await db.prepare(q).bind(...params).all();
       let rows = (res.results || []) as any[];
+      const tz = await householdTimezone(db, hid);
+      const today = localDateInTz(tz);
       if (due === "overdue") {
-        const tz = await householdTimezone(db, hid);
-        const today = localDateInTz(tz);
         rows = rows.filter((r) => !r.completed_at && r.next_due_at && r.next_due_at <= today);
       }
 
       // Maintenance-due detection (request-time, FR-051): entries with next_due_at
       // in the past (or today) raise an in-app notification (and an email when opted
-      // in) once per (entry, due date). Deduped by an existing notification row.
-      if (method === "GET" && !entryId) {
-        const tz = await householdTimezone(db, hid);
-        const todayStr = localDateInTz(tz);
-        for (const r of rows) {
-          if (r.completed_at) continue;
-          if (!r.next_due_at || r.next_due_at > todayStr) continue;
-          const already = await db
-            .prepare(
-              "SELECT 1 FROM notifications WHERE user_id = ? AND type = 'maintenance.due' AND json_extract(payload_json, '$.entry_id') = ? AND json_extract(payload_json, '$.due') = ?",
-            )
-            .bind(user.sub, r.id, r.next_due_at)
-            .first();
-          if (already) continue;
-          await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, user, "maintenance.due", { entry_id: r.id, item: r.item, due: r.next_due_at }, hid);
-        }
+      // in) once per (entry, due date). Deduped by the unique notification index.
+      for (const r of rows) {
+        if (r.completed_at) continue;
+        if (!r.next_due_at || r.next_due_at > today) continue;
+        const already = await db
+          .prepare(
+            "SELECT 1 FROM notifications WHERE user_id = ? AND type = 'maintenance.due' AND json_extract(payload_json, '$.entry_id') = ? AND json_extract(payload_json, '$.due') = ?",
+          )
+          .bind(user.sub, r.id, r.next_due_at)
+          .first();
+        if (already) continue;
+        await sendNotification(db, ctx, user, "maintenance.due", { entry_id: r.id, item: r.item, due: r.next_due_at }, hid);
       }
 
       return json({ entries: rows }, 200, PRIVATE);
@@ -2960,24 +2947,13 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
   if (path === "/api/notifications/unsubscribe") {
     const token = url.searchParams.get("token") || "";
     if (!token) return validation("token required");
-    const secret = unsubscribeSecret || "dev-secret";
-
-    let userId: string | null = null;
-    let type: string | null = null;
-
+    const secret = ctx.unsubscribeSecret || DEV_UNSUBSCRIBE_SECRET;
     const verified = await verifyUnsubscribeToken(secret, token);
-    if (!verified) {
-      // Invalid/forged token: render a message instead of an error (design §14.6).
-      return new Response("<html><body><p>This unsubscribe link is invalid or has expired. Manage your preferences in the app.</p></body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
-    }
-    if (verified.expired) {
-      return new Response("<html><body><p>This unsubscribe link has expired. Manage your preferences in the app.</p></body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
-    }
-    userId = verified.userId;
-    type = verified.type;
+    if (!verified) return unsubscribePage("This unsubscribe link is invalid or has expired. Manage your preferences in the app.");
+    if (verified.expired) return unsubscribePage("This unsubscribe link has expired. Manage your preferences in the app.");
 
-    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled, updated_at) VALUES (?, ?, 'email', 0, datetime('now')) ON CONFLICT(user_id, type, channel) DO UPDATE SET enabled = 0, updated_at = datetime('now')").bind(userId, type).run();
-    return new Response("<html><body><p>You have been unsubscribed.</p></body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled, updated_at) VALUES (?, ?, 'email', 0, datetime('now')) ON CONFLICT(user_id, type, channel) DO UPDATE SET enabled = 0, updated_at = datetime('now')").bind(verified.userId, verified.type).run();
+    return unsubscribePage("You have been unsubscribed.");
   }
 
   return notFound();

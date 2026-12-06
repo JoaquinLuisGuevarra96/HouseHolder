@@ -1580,7 +1580,6 @@ describe("DST transition boundaries", () => {
   });
 });
 
-
 describe("V5 email send path and maintenance due detection", () => {
   let db: any;
   beforeAll(async () => {
@@ -1620,7 +1619,7 @@ describe("V5 email send path and maintenance due detection", () => {
     await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
     const c = ctx();
     const { sendNotification } = await import("./handler.ts");
-    await sendNotification(db, { origin: c.origin, resendApiKey: c.resendApiKey, resendFrom: c.resendFrom, unsubscribeSecret: c.unsubscribeSecret, fetchImpl: c.fetchImpl }, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1, item: "Filter", due: "2026-12-01" }, null);
+    await sendNotification(db, c, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1, item: "Filter", due: "2026-12-01" }, null);
     const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
     expect(rows.results.length).toBe(1);
     expect(c._calls.length).toBe(1);
@@ -1634,7 +1633,7 @@ describe("V5 email send path and maintenance due detection", () => {
     await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 0)").bind("owner", "maintenance.due").run();
     const c = ctx();
     const { sendNotification } = await import("./handler.ts");
-    await sendNotification(db, { origin: c.origin, resendApiKey: c.resendApiKey, resendFrom: c.resendFrom, unsubscribeSecret: c.unsubscribeSecret, fetchImpl: c.fetchImpl }, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1 }, null);
+    await sendNotification(db, c, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1 }, null);
     const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
     expect(rows.results.length).toBe(1);
     expect(c._calls.length).toBe(0);
@@ -1642,11 +1641,10 @@ describe("V5 email send path and maintenance due detection", () => {
 
   test("sendNotification never throws on fetch failure", async () => {
     await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
-    const calls: any[] = [];
     const fetchImpl = (async () => { throw new Error("network boom"); }) as any;
     const c = ctx({ fetchImpl });
     const { sendNotification } = await import("./handler.ts");
-    await sendNotification(db, { origin: c.origin, resendApiKey: c.resendApiKey, resendFrom: c.resendFrom, unsubscribeSecret: c.unsubscribeSecret, fetchImpl }, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1 }, null);
+    await sendNotification(db, c, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1 }, null);
     const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
     expect(rows.results.length).toBe(1);
   });
@@ -1657,9 +1655,7 @@ describe("V5 email send path and maintenance due detection", () => {
     await db.prepare("INSERT INTO maintenance_entries (household_id, item, performed_at, next_due_at, created_by) VALUES (?, ?, ?, ?, ?)").bind("h1", "Filter", "2020-01-01", "2020-01-01", "owner").run();
     await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
 
-    const calls: any[] = [];
-    const fetchImpl = makeFetch(calls);
-    const c = ctx({ fetchImpl, _calls: calls });
+    const c = ctx();
 
     const req = new Request("http://127.0.0.1:8787/api/households/h1/maintenance");
     const res = await handle(req, c);
@@ -1668,6 +1664,17 @@ describe("V5 email send path and maintenance due detection", () => {
     expect(res2.status).toBe(200);
     const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
     expect(rows.results.length).toBe(1);
+  });
+
+  test("maintenance due detection skips completed entries", async () => {
+    await db.prepare("INSERT INTO households (id, name, created_by) VALUES (?, ?, ?)").bind("h1", "Home", "owner").run();
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?)").bind("h1", "owner", "owner").run();
+    await db.prepare("INSERT INTO maintenance_entries (household_id, item, performed_at, next_due_at, completed_at, created_by) VALUES (?, ?, ?, ?, datetime('now'), ?)").bind("h1", "Filter", "2020-01-01", "2020-01-01", "owner").run();
+    const c = ctx();
+    const res = await handle(new Request("http://127.0.0.1:8787/api/households/h1/maintenance"), c);
+    expect(res.status).toBe(200);
+    const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
+    expect(rows.results.length).toBe(0);
   });
 
   test("unsubscribe token round-trips for signed token", async () => {

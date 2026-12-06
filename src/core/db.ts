@@ -323,12 +323,7 @@ export async function ensureDefaultHousehold(db: Db, userId: string, email?: str
     .prepare("SELECT household_id FROM memberships WHERE user_id = ? AND active = 1 LIMIT 1")
     .bind(userId)
     .first();
-  if (existing) {
-    if (email) {
-      await db.prepare("UPDATE memberships SET email = COALESCE(?, email) WHERE user_id = ?").bind(email, userId).run();
-    }
-    return (existing as any).household_id as string;
-  }
+  if (existing) return (existing as any).household_id as string;
   const id = `personal-${userId}`;
   await db
     .prepare("INSERT INTO households (id, name, created_by) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING")

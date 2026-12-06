@@ -182,7 +182,7 @@ try {
     : [];
   const knownSet = new Set(known);
   const emitted = new Set<string>();
-  for (const m of handlerSrc.matchAll(/(?:create|send)Notification\s*\([^;]*?"([a-z][a-z0-9]*(?:\.[a-z_]+)+)"/g)) {
+  for (const m of handlerSrc.matchAll(/(?:sendNotification|notifyUser)\s*\([^;]*?"([a-z][a-z0-9]*(?:\.[a-z_]+)+)"/g)) {
     emitted.add(m[1]);
   }
   for (const t of emitted) {
