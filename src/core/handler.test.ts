@@ -897,7 +897,7 @@ describe("handler (in-memory)", () => {
     await request("/api/me", owner);
     const list = await request("/api/notification-preferences", owner);
     expect(list.status).toBe(200);
-    expect((list.body as any).preferences).toHaveLength(6);
+    expect((list.body as any).preferences).toHaveLength(10);
     expect((list.body as any).preferences.every((p: any) => p.enabled === false)).toBe(true);
 
     const patch = await request("/api/notification-preferences", owner, jsonInit("PATCH", { type: "bill.due", enabled: true }));
@@ -910,8 +910,10 @@ describe("handler (in-memory)", () => {
     const foreign = await request("/api/notification-preferences", owner, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "http://evil.example" }, body: JSON.stringify({ type: "bill.due", enabled: false }) });
     expect(foreign.status).toBe(403);
 
-    // unsubscribe via token
-    const unsub = await request(`/api/notifications/unsubscribe?token=owner:bill.due`, null);
+    // unsubscribe via signed token (HMAC, no login)
+    const { makeUnsubscribeToken } = await import("./handler.ts");
+    const token = await makeUnsubscribeToken("dev-secret", "owner", "bill.due", Date.now() + 60_000);
+    const unsub = await request(`/api/notifications/unsubscribe?token=${encodeURIComponent(token)}`, null);
     expect(unsub.status).toBe(200);
     const list3 = await request("/api/notification-preferences", owner);
     const bill2 = (list3.body as any).preferences.find((p: any) => p.type === "bill.due");
@@ -1575,5 +1577,169 @@ describe("DST transition boundaries", () => {
 
     const bad = await request(`/api/households/${hid}/calendar?from=nope`, owner);
     expect(bad.status).toBe(400);
+  });
+});
+
+
+describe("V5 email send path and maintenance due detection", () => {
+  let db: any;
+  beforeAll(async () => {
+    db = createBunDb(":memory:").wrappedDb;
+    await ensureSchema(db);
+  });
+  beforeEach(async () => {
+    await db.prepare("DELETE FROM notifications").run();
+    await db.prepare("DELETE FROM notification_preferences").run();
+    await db.prepare("DELETE FROM maintenance_entries").run();
+    await db.prepare("DELETE FROM memberships").run();
+    await db.prepare("DELETE FROM households").run();
+  });
+
+  const makeFetch = (calls: any[]) => (async (url: any, init: any) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ id: "msg-1" }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as any;
+
+  const ctx = (extra: any = {}) => {
+    const calls: any[] = [];
+    const c: any = {
+      db,
+      auth: { getUser: async () => ({ sub: "owner", email: "owner@example.com" }) },
+      origin: "http://127.0.0.1:8787",
+      resendApiKey: "test-key",
+      resendFrom: "noreply@example.com",
+      unsubscribeSecret: "test-secret",
+      fetchImpl: makeFetch(calls),
+      _calls: calls,
+      ...extra,
+    };
+    return c;
+  };
+
+  test("sendNotification sends email when opted in and always records in-app", async () => {
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
+    const c = ctx();
+    const { sendNotification } = await import("./handler.ts");
+    await sendNotification(db, { origin: c.origin, resendApiKey: c.resendApiKey, resendFrom: c.resendFrom, unsubscribeSecret: c.unsubscribeSecret, fetchImpl: c.fetchImpl }, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1, item: "Filter", due: "2026-12-01" }, null);
+    const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
+    expect(rows.results.length).toBe(1);
+    expect(c._calls.length).toBe(1);
+    const body = JSON.parse(c._calls[0].init.body);
+    expect(body.to).toContain("owner@example.com");
+    expect(body.subject).toBeDefined();
+    expect(body.html).toContain("unsubscribe");
+  });
+
+  test("sendNotification records in-app only when opted out (no email)", async () => {
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 0)").bind("owner", "maintenance.due").run();
+    const c = ctx();
+    const { sendNotification } = await import("./handler.ts");
+    await sendNotification(db, { origin: c.origin, resendApiKey: c.resendApiKey, resendFrom: c.resendFrom, unsubscribeSecret: c.unsubscribeSecret, fetchImpl: c.fetchImpl }, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1 }, null);
+    const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
+    expect(rows.results.length).toBe(1);
+    expect(c._calls.length).toBe(0);
+  });
+
+  test("sendNotification never throws on fetch failure", async () => {
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
+    const calls: any[] = [];
+    const fetchImpl = (async () => { throw new Error("network boom"); }) as any;
+    const c = ctx({ fetchImpl });
+    const { sendNotification } = await import("./handler.ts");
+    await sendNotification(db, { origin: c.origin, resendApiKey: c.resendApiKey, resendFrom: c.resendFrom, unsubscribeSecret: c.unsubscribeSecret, fetchImpl }, { sub: "owner", email: "owner@example.com" }, "maintenance.due", { entry_id: 1 }, null);
+    const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
+    expect(rows.results.length).toBe(1);
+  });
+
+  test("maintenance due detection dedups per entry+due date", async () => {
+    await db.prepare("INSERT INTO households (id, name, created_by) VALUES (?, ?, ?)").bind("h1", "Home", "owner").run();
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?)").bind("h1", "owner", "owner").run();
+    await db.prepare("INSERT INTO maintenance_entries (household_id, item, performed_at, next_due_at, created_by) VALUES (?, ?, ?, ?, ?)").bind("h1", "Filter", "2020-01-01", "2020-01-01", "owner").run();
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
+
+    const calls: any[] = [];
+    const fetchImpl = makeFetch(calls);
+    const c = ctx({ fetchImpl, _calls: calls });
+
+    const req = new Request("http://127.0.0.1:8787/api/households/h1/maintenance");
+    const res = await handle(req, c);
+    expect(res.status).toBe(200);
+    const res2 = await handle(new Request("http://127.0.0.1:8787/api/households/h1/maintenance"), c);
+    expect(res2.status).toBe(200);
+    const rows = await db.prepare("SELECT * FROM notifications WHERE user_id = ?").bind("owner").all();
+    expect(rows.results.length).toBe(1);
+  });
+
+  test("unsubscribe token round-trips for signed token", async () => {
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
+    const { makeUnsubscribeToken } = await import("./handler.ts");
+    const token = await makeUnsubscribeToken("test-secret", "owner", "maintenance.due", Date.now() + 60_000);
+    const c = ctx({ auth: { getUser: async () => null } });
+    const res = await handle(new Request(`http://127.0.0.1:8787/api/notifications/unsubscribe?token=${encodeURIComponent(token)}`), c);
+    expect(res.status).toBe(200);
+    const pref = await db.prepare("SELECT enabled FROM notification_preferences WHERE user_id = ? AND type = ? AND channel = 'email'").bind("owner", "maintenance.due").first();
+    expect(pref.enabled).toBe(0);
+  });
+
+  test("unsubscribe: expired token renders expired message and does not change prefs", async () => {
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
+    const { makeUnsubscribeToken } = await import("./handler.ts");
+    const token = await makeUnsubscribeToken("test-secret", "owner", "maintenance.due", Date.now() - 1000);
+    const c = ctx({ auth: { getUser: async () => null } });
+    const res = await handle(new Request(`http://127.0.0.1:8787/api/notifications/unsubscribe?token=${encodeURIComponent(token)}`), c);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text.toLowerCase()).toContain("expired");
+    const pref = await db.prepare("SELECT enabled FROM notification_preferences WHERE user_id = ? AND type = ? AND channel = 'email'").bind("owner", "maintenance.due").first();
+    expect(pref.enabled).toBe(1);
+  });
+
+  test("unsubscribe: tampered signature is rejected", async () => {
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
+    const { makeUnsubscribeToken } = await import("./handler.ts");
+    const token = await makeUnsubscribeToken("test-secret", "owner", "maintenance.due", Date.now() + 60_000);
+    const tampered = token.slice(0, -1) + (token.endsWith("a") ? "b" : "a");
+    const c = ctx({ auth: { getUser: async () => null } });
+    const res = await handle(new Request(`http://127.0.0.1:8787/api/notifications/unsubscribe?token=${encodeURIComponent(tampered)}`), c);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text.toLowerCase()).toContain("invalid");
+    const pref = await db.prepare("SELECT enabled FROM notification_preferences WHERE user_id = ? AND type = ? AND channel = 'email'").bind("owner", "maintenance.due").first();
+    expect(pref.enabled).toBe(1);
+  });
+
+  test("unsubscribe: malformed token is rejected", async () => {
+    const c = ctx({ auth: { getUser: async () => null } });
+    const res = await handle(new Request(`http://127.0.0.1:8787/api/notifications/unsubscribe?token=not-a-token`), c);
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text.toLowerCase()).toMatch(/invalid|expired/);
+  });
+
+  test("unsubscribe: replay is idempotent", async () => {
+    await db.prepare("INSERT INTO notification_preferences (user_id, type, channel, enabled) VALUES (?, ?, 'email', 1)").bind("owner", "maintenance.due").run();
+    const { makeUnsubscribeToken } = await import("./handler.ts");
+    const token = await makeUnsubscribeToken("test-secret", "owner", "maintenance.due", Date.now() + 60_000);
+    const c = ctx({ auth: { getUser: async () => null } });
+    const r1 = await handle(new Request(`http://127.0.0.1:8787/api/notifications/unsubscribe?token=${encodeURIComponent(token)}`), c);
+    expect(r1.status).toBe(200);
+    const r2 = await handle(new Request(`http://127.0.0.1:8787/api/notifications/unsubscribe?token=${encodeURIComponent(token)}`), c);
+    expect(r2.status).toBe(200);
+    const pref = await db.prepare("SELECT enabled FROM notification_preferences WHERE user_id = ? AND type = ? AND channel = 'email'").bind("owner", "maintenance.due").first();
+    expect(pref.enabled).toBe(0);
+  });
+
+  test("persistUserEmail/getUserEmail round-trips", async () => {
+    await db.prepare("INSERT INTO households (id, name, created_by) VALUES (?, ?, ?)").bind("h1", "Home", "u1").run();
+    await db.prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?)").bind("h1", "u1", "member").run();
+    const { persistUserEmail, getUserEmail } = await import("./handler.ts");
+    expect(await getUserEmail(db, "u1")).toBeNull();
+    await persistUserEmail(db, "u1", "u1@example.com");
+    expect(await getUserEmail(db, "u1")).toBe("u1@example.com");
+    // null/empty email is a no-op (does not clobber existing)
+    await persistUserEmail(db, "u1", null);
+    expect(await getUserEmail(db, "u1")).toBe("u1@example.com");
+    // unknown user returns null
+    expect(await getUserEmail(db, "nobody")).toBeNull();
   });
 });

@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS memberships (
   household_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'member',
+  email TEXT,
   joined_at TEXT NOT NULL DEFAULT (datetime('now')),
   active INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (household_id, user_id),
@@ -298,6 +299,7 @@ export async function ensureSchema(db: Db): Promise<void> {
     "ALTER TABLE expenses ADD COLUMN recurrence TEXT",
     "ALTER TABLE expenses ADD COLUMN remind_at TEXT",
     "ALTER TABLE expenses ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE memberships ADD COLUMN email TEXT",
   ];
   for (const m of migrations) {
     try {
@@ -308,20 +310,25 @@ export async function ensureSchema(db: Db): Promise<void> {
   }
 }
 
-export async function ensureDefaultHousehold(db: Db, userId: string): Promise<string> {
+export async function ensureDefaultHousehold(db: Db, userId: string, email?: string | null): Promise<string> {
   const existing = await db
     .prepare("SELECT household_id FROM memberships WHERE user_id = ? AND active = 1 LIMIT 1")
     .bind(userId)
     .first();
-  if (existing) return (existing as any).household_id as string;
+  if (existing) {
+    if (email) {
+      await db.prepare("UPDATE memberships SET email = COALESCE(?, email) WHERE user_id = ?").bind(email, userId).run();
+    }
+    return (existing as any).household_id as string;
+  }
   const id = `personal-${userId}`;
   await db
     .prepare("INSERT INTO households (id, name, created_by) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING")
     .bind(id, "My Household", userId)
     .run();
   await db
-    .prepare("INSERT INTO memberships (household_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(household_id, user_id) DO NOTHING")
-    .bind(id, userId, "owner")
+    .prepare("INSERT INTO memberships (household_id, user_id, role, email) VALUES (?, ?, ?, ?) ON CONFLICT(household_id, user_id) DO NOTHING")
+    .bind(id, userId, "owner", email ?? null)
     .run();
   return id;
 }

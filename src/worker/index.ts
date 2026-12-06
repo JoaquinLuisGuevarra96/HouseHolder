@@ -77,6 +77,7 @@ export default {
         origin,
         resendApiKey: env.RESEND_API_KEY,
         resendFrom: env.RESEND_FROM,
+        unsubscribeSecret: env.UNSUBSCRIBE_SECRET,
         backupToken: env.BACKUP_TOKEN,
         files: env.FILES
           ? {

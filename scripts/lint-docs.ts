@@ -171,6 +171,33 @@ for (const file of files) {
   });
 }
 
+// Extra: notification-type drift check (T2-5). Emitted notification types in
+// src/core/handler.ts must be declared in its KNOWN_TYPES list so that a
+// preference row exists for each (otherwise email opt-in is impossible).
+try {
+  const handlerSrc = readFileSync(join(ROOT, "src/core/handler.ts"), "utf8");
+  const ktMatch = handlerSrc.match(/const\s+KNOWN_TYPES\s*=\s*\[([^\]]*)\]/);
+  const known = ktMatch
+    ? [...ktMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1])
+    : [];
+  const knownSet = new Set(known);
+  const emitted = new Set<string>();
+  for (const m of handlerSrc.matchAll(/(?:create|send)Notification\s*\([^;]*?"([a-z][a-z0-9]*(?:\.[a-z_]+)+)"/g)) {
+    emitted.add(m[1]);
+  }
+  for (const t of emitted) {
+    if (!knownSet.has(t)) {
+      fail("src/core/handler.ts", `emits notification type '${t}' not present in KNOWN_TYPES`);
+    }
+  }
+  const stale = known.filter((t) => !emitted.has(t));
+  if (stale.length > 0) {
+    console.warn(`doc-lint: KNOWN_TYPES entries never emitted (consider pruning): ${stale.join(", ")}`);
+  }
+} catch (e) {
+  // Non-fatal: keep the rest of the lint usable.
+}
+
 if (errors.length > 0) {
   console.error(`doc-lint: ${errors.length} problem(s)`);
   for (const error of errors) console.error(`  ${error}`);
