@@ -354,7 +354,7 @@ function constantTimeEqual(a: string, b: string): boolean {
 }
 
 export async function makeUnsubscribeToken(secret: string, userId: string, type: string, expiryMs: number): Promise<string> {
-  const payload = b64urlEncode(`${userId}:${type}:${expiryMs}`);
+  const payload = b64urlEncode(`v1:${userId}:${type}:${expiryMs}`);
   const sig = await hmacSha256(secret, payload);
   return `${payload}.${sig}`;
 }
@@ -370,10 +370,11 @@ export async function verifyUnsubscribeToken(secret: string, token: string): Pro
   let payload: string;
   try { payload = b64urlDecode(payloadB64); } catch { return null; }
   const segs = payload.split(":");
-  if (segs.length < 2) return null;
-  const userId = segs[0];
-  const type = segs[1];
-  const expiry = segs.length >= 3 ? Number(segs[2]) : 0;
+  // Explicit version prefix (T3-8): reject tokens without a recognized version.
+  if (segs.length < 4 || segs[0] !== "v1") return null;
+  const userId = segs[1];
+  const type = segs[2];
+  const expiry = Number(segs[3]);
   const expired = expiry > 0 && Date.now() > expiry;
   return { userId, type, expired };
 }
@@ -2691,13 +2692,13 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       if (item) { where.push("m.item LIKE ?"); params.push(`%${item}%`); }
       if (from) { where.push("m.performed_at >= ?"); params.push(from); }
       if (to) { where.push("m.performed_at <= ?"); params.push(to); }
-      let q = `SELECT ${MAINTENANCE_COLUMNS.replace(/^id/, "m.id").replace(/, household_id/, ", m.household_id").replace(/, item/, ", m.item").replace(/, performed_at/, ", m.performed_at").replace(/, cost_cents/, ", m.cost_cents").replace(/, notes/, ", m.notes").replace(/, provider_id/, ", m.provider_id").replace(/, next_due_at/, ", m.next_due_at").replace(/, created_by/, ", m.created_by").replace(/, created_at/, ", m.created_at")}, sp.name AS provider_name, (SELECT COUNT(*) FROM maintenance_attachments a WHERE a.entry_id = m.id) AS attachment_count FROM maintenance_entries m LEFT JOIN service_providers sp ON sp.id = m.provider_id WHERE ${where.join(" AND ")} ORDER BY m.performed_at DESC, m.id DESC`;
+      let q = `SELECT ${MAINTENANCE_COLUMNS.replace(/^id/, "m.id").replace(/, household_id/, ", m.household_id").replace(/, item/, ", m.item").replace(/, performed_at/, ", m.performed_at").replace(/, cost_cents/, ", m.cost_cents").replace(/, notes/, ", m.notes").replace(/, provider_id/, ", m.provider_id").replace(/, next_due_at/, ", m.next_due_at").replace(/, completed_at/, ", m.completed_at").replace(/, created_by/, ", m.created_by").replace(/, created_at/, ", m.created_at")}, sp.name AS provider_name, (SELECT COUNT(*) FROM maintenance_attachments a WHERE a.entry_id = m.id) AS attachment_count FROM maintenance_entries m LEFT JOIN service_providers sp ON sp.id = m.provider_id WHERE ${where.join(" AND ")} ORDER BY m.performed_at DESC, m.id DESC`;
       const res = await db.prepare(q).bind(...params).all();
       let rows = (res.results || []) as any[];
       if (due === "overdue") {
         const tz = await householdTimezone(db, hid);
         const today = localDateInTz(tz);
-        rows = rows.filter((r) => r.next_due_at && r.next_due_at <= today);
+        rows = rows.filter((r) => !r.completed_at && r.next_due_at && r.next_due_at <= today);
       }
 
       // Maintenance-due detection (request-time, FR-051): entries with next_due_at
@@ -2707,6 +2708,7 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         const tz = await householdTimezone(db, hid);
         const todayStr = localDateInTz(tz);
         for (const r of rows) {
+          if (r.completed_at) continue;
           if (!r.next_due_at || r.next_due_at > todayStr) continue;
           const already = await db
             .prepare(
@@ -2831,6 +2833,15 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
             sets.push("next_due_at = ?"); params.push(String(body.next_due_at).trim());
           } else {
             return validation("next_due_at must be a valid date");
+          }
+        }
+        if (body.completed !== undefined) {
+          if (body.completed === true || body.completed === 1) {
+            sets.push("completed_at = COALESCE(completed_at, datetime('now'))");
+          } else if (body.completed === false || body.completed === 0 || body.completed === null) {
+            sets.push("completed_at = ?"); params.push(null);
+          } else {
+            return validation("completed must be boolean");
           }
         }
         if (sets.length === 0) return validation("no supported fields to update");

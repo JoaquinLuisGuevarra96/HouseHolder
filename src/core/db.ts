@@ -191,6 +191,7 @@ CREATE TABLE IF NOT EXISTS maintenance_entries (
   notes TEXT,
   provider_id INTEGER,
   next_due_at TEXT,
+  completed_at TEXT,
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (household_id) REFERENCES households(id) ON DELETE CASCADE,
@@ -260,7 +261,7 @@ export const SHOPPING_COLUMNS = "id, household_id, name, quantity, unit, checked
 export const CALENDAR_COLUMNS = "id, household_id, title, description, start_at, end_at, all_day, recurrence, remind_at, reminded, created_by, created_at, updated_at";
 export const NOTIFICATION_COLUMNS = "id, user_id, household_id, type, payload_json, read, created_at";
 export const RECEIPT_COLUMNS = "id, household_id, expense_id, r2_key, filename, content_type, size_bytes, uploaded_by, created_at";
-export const MAINTENANCE_COLUMNS = "id, household_id, item, performed_at, cost_cents, notes, provider_id, next_due_at, created_by, created_at";
+export const MAINTENANCE_COLUMNS = "id, household_id, item, performed_at, cost_cents, notes, provider_id, next_due_at, completed_at, created_by, created_at";
 export const SERVICE_PROVIDER_COLUMNS = "id, household_id, name, contact, notes, created_by, created_at";
 export const MAINTENANCE_ATTACHMENT_COLUMNS = "id, household_id, entry_id, r2_key, filename, content_type, size_bytes, uploaded_by, created_at";
 export const NOTIFICATION_PREFERENCE_COLUMNS = "id, user_id, household_id, type, channel, enabled, created_at, updated_at";
@@ -300,6 +301,7 @@ export async function ensureSchema(db: Db): Promise<void> {
     "ALTER TABLE expenses ADD COLUMN remind_at TEXT",
     "ALTER TABLE expenses ADD COLUMN reminded INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE memberships ADD COLUMN email TEXT",
+    "ALTER TABLE maintenance_entries ADD COLUMN completed_at TEXT",
   ];
   for (const m of migrations) {
     try {
@@ -307,6 +309,12 @@ export async function ensureSchema(db: Db): Promise<void> {
     } catch {
       // Column already exists; ignore.
     }
+  }
+  // Dedup race hardening (T3-7): unique index on the maintenance-due dedup key.
+  try {
+    await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_maint_dedup ON notifications(user_id, type, json_extract(payload_json, '$.entry_id'), json_extract(payload_json, '$.due')) WHERE type = 'maintenance.due'").run();
+  } catch {
+    // Duplicates may exist on legacy DBs; ignore so schema init never fails.
   }
 }
 
