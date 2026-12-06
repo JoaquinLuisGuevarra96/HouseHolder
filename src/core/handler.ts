@@ -1831,19 +1831,12 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
         params: [hid, user.sub, "expense.create", String(id)],
       });
       await db.batch(batchStmts);
-      // Best-effort notifications: batch the per-member inserts into one round trip.
-      const notifStmts: { sql: string; params?: any[] }[] = [];
+      // Best-effort notifications: in-app (FR-070) plus optional email (FR-071) via sendNotification.
       for (const split of draft.splits) {
-        if (split.user_id !== user.sub) {
-          notifStmts.push({
-            sql: "INSERT INTO notifications (user_id, household_id, type, payload_json) VALUES (?, ?, ?, ?)",
-            params: [split.user_id, hid, "expense.split", JSON.stringify({ expense_id: id, amount_cents: draft.amount_cents })],
-          });
-        }
-      }
-      if (notifStmts.length) {
+        if (split.user_id === user.sub) continue;
         try {
-          await db.batch(notifStmts);
+          const email = await getUserEmail(db, split.user_id);
+          await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, { sub: split.user_id, email: email ?? undefined }, "expense.split", { expense_id: id, amount_cents: draft.amount_cents }, hid);
         } catch {
           // Notifications are best-effort; never fail the primary operation.
         }
@@ -1950,19 +1943,10 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
       // (FR-020, FR-070); participants already on the expense are not re-notified.
       const previousMembers = new Set(((splitRes.results || []) as SplitRow[]).map((s) => s.user_id));
       const addedMembers = draft.splits.filter((s) => !previousMembers.has(s.user_id) && s.user_id !== user.sub);
-      if (addedMembers.length) {
+      for (const split of addedMembers) {
         try {
-          await db.batch(
-            addedMembers.map((split) => ({
-              sql: "INSERT INTO notifications (user_id, household_id, type, payload_json) VALUES (?, ?, ?, ?)",
-              params: [
-                split.user_id,
-                hid,
-                "expense.split",
-                JSON.stringify({ expense_id: Number(expenseId), amount_cents: draft.amount_cents }),
-              ],
-            })),
-          );
+          const email = await getUserEmail(db, split.user_id);
+          await sendNotification(db, { origin, resendApiKey, resendFrom, unsubscribeSecret, fetchImpl }, { sub: split.user_id, email: email ?? undefined }, "expense.split", { expense_id: Number(expenseId), amount_cents: draft.amount_cents }, hid);
         } catch {
           // Notifications are best-effort; never fail the primary operation.
         }
