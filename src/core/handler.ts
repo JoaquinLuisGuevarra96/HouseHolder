@@ -2916,7 +2916,9 @@ export async function handle(request: Request, ctx: Ctx): Promise<Response> {
   if (path === "/api/notification-preferences") {
     const user = await getUser();
     if (!user) return unauthorized();
-    const KNOWN_TYPES = ["bill.due", "inventory.low_stock", "inventory.expiry", "task.assigned", "expense.split", "reminder.due", "maintenance.due", "invite", "invite.accepted", "bill.reminder"];
+    // Only types that actually send: doc-lint (T2-5) fails if a sendNotification
+    // type is missing here, and warns when an entry here is never emitted.
+    const KNOWN_TYPES = ["task.assigned", "expense.split", "inventory.low_stock", "reminder.due", "bill.reminder", "maintenance.due", "invite.accepted"];
     if (method === "GET") {
       const res = await db.prepare(`SELECT ${NOTIFICATION_PREFERENCE_COLUMNS} FROM notification_preferences WHERE user_id = ?`).bind(user.sub).all();
       const rows = (res.results || []) as any[];

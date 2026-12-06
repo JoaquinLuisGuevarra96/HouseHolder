@@ -897,26 +897,26 @@ describe("handler (in-memory)", () => {
     await request("/api/me", owner);
     const list = await request("/api/notification-preferences", owner);
     expect(list.status).toBe(200);
-    expect((list.body as any).preferences).toHaveLength(10);
+    expect((list.body as any).preferences).toHaveLength(7);
     expect((list.body as any).preferences.every((p: any) => p.enabled === false)).toBe(true);
 
-    const patch = await request("/api/notification-preferences", owner, jsonInit("PATCH", { type: "bill.due", enabled: true }));
+    const patch = await request("/api/notification-preferences", owner, jsonInit("PATCH", { type: "bill.reminder", enabled: true }));
     expect(patch.status).toBe(200);
     const list2 = await request("/api/notification-preferences", owner);
-    const bill = (list2.body as any).preferences.find((p: any) => p.type === "bill.due");
+    const bill = (list2.body as any).preferences.find((p: any) => p.type === "bill.reminder");
     expect(bill.enabled).toBe(true);
 
     // foreign origin blocked
-    const foreign = await request("/api/notification-preferences", owner, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "http://evil.example" }, body: JSON.stringify({ type: "bill.due", enabled: false }) });
+    const foreign = await request("/api/notification-preferences", owner, { method: "PATCH", headers: { "Content-Type": "application/json", Origin: "http://evil.example" }, body: JSON.stringify({ type: "bill.reminder", enabled: false }) });
     expect(foreign.status).toBe(403);
 
     // unsubscribe via signed token (HMAC, no login)
     const { makeUnsubscribeToken } = await import("./handler.ts");
-    const token = await makeUnsubscribeToken("dev-secret", "owner", "bill.due", Date.now() + 60_000);
+    const token = await makeUnsubscribeToken("dev-secret", "owner", "bill.reminder", Date.now() + 60_000);
     const unsub = await request(`/api/notifications/unsubscribe?token=${encodeURIComponent(token)}`, null);
     expect(unsub.status).toBe(200);
     const list3 = await request("/api/notification-preferences", owner);
-    const bill2 = (list3.body as any).preferences.find((p: any) => p.type === "bill.due");
+    const bill2 = (list3.body as any).preferences.find((p: any) => p.type === "bill.reminder");
     expect(bill2.enabled).toBe(false);
 
     const missing = await request("/api/notifications/unsubscribe", null);
